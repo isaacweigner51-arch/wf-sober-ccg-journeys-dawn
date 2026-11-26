@@ -2035,12 +2035,12 @@ func build_ui() -> void:
 	title_underline.mouse_filter = Control.MOUSE_FILTER_IGNORE
 	add_child(title_underline)
 
-	enemy_hand_area = Control.new(); enemy_hand_area.position = Vector2(355, 34); enemy_hand_area.size = Vector2(570, 70); add_child(enemy_hand_area)
-	enemy_board_area = Control.new(); enemy_board_area.position = Vector2(245, 82); enemy_board_area.size = Vector2(790, 165); enemy_board_area.z_index = 60; enemy_board_area.clip_contents = false; add_child(enemy_board_area)
+	enemy_hand_area = Control.new(); enemy_hand_area.position = Vector2(355, 58); enemy_hand_area.size = Vector2(570, 76); add_child(enemy_hand_area)
+	enemy_board_area = Control.new(); enemy_board_area.position = Vector2(245, 148); enemy_board_area.size = Vector2(790, 144); enemy_board_area.z_index = 60; enemy_board_area.clip_contents = false; add_child(enemy_board_area)
 	# Amulet rows sit flush against the inside edge of each board so they
 	# never occupy the open battlefield center.  Empty slots are hidden so
 	# "RECOVERY SKILL" placeholders never clutter the screen.
-	player_board_area = Control.new(); player_board_area.position = Vector2(245, 365); player_board_area.size = Vector2(790, 165); player_board_area.z_index = 60; player_board_area.clip_contents = false; add_child(player_board_area)
+	player_board_area = Control.new(); player_board_area.position = Vector2(245, 355); player_board_area.size = Vector2(790, 144); player_board_area.z_index = 60; player_board_area.clip_contents = false; add_child(player_board_area)
 	# IMPORTANT: amulet areas must be added AFTER the board areas.  Godot gives
 	# input to later siblings first (they draw on top); when the amulet row was
 	# added before player_board_area (which fully overlaps it at y=365), the
@@ -2055,7 +2055,7 @@ func build_ui() -> void:
 	enemy_amulet_area = Control.new(); enemy_amulet_area.position = Vector2(245, 236); enemy_amulet_area.size = Vector2(790, 92); enemy_amulet_area.z_index = 65; enemy_amulet_area.clip_contents = false; enemy_amulet_area.mouse_filter = Control.MOUSE_FILTER_PASS; add_child(enemy_amulet_area)
 	player_amulet_area = Control.new(); player_amulet_area.position = Vector2(245, 360); player_amulet_area.size = Vector2(790, 92); player_amulet_area.z_index = 65; player_amulet_area.clip_contents = false; player_amulet_area.mouse_filter = Control.MOUSE_FILTER_PASS; add_child(player_amulet_area)
 	# Keep the hand in a dedicated bottom tray so it never covers the battlefield.
-	player_hand_area = Control.new(); player_hand_area.position = Vector2(150, 600); player_hand_area.size = Vector2(880, 115); player_hand_area.clip_contents = false; player_hand_area.z_index = 120; add_child(player_hand_area)
+	player_hand_area = Control.new(); player_hand_area.position = Vector2(150, 538); player_hand_area.size = Vector2(880, 170); player_hand_area.clip_contents = false; player_hand_area.z_index = 120; add_child(player_hand_area)
 
 	# ── Player deck pile ──────────────────────────────────────────────────────
 	# A small stack of face-down cards showing the player's equipped sleeve.
@@ -2108,7 +2108,7 @@ func build_ui() -> void:
 	# badge up near the header where players are already looking, and keep
 	# the hand count as a separate, smaller label near the hand tray.
 	var turn_panel := Panel.new()
-	turn_panel.position = Vector2(555, 60)
+	turn_panel.position = Vector2(555, 298)
 	turn_panel.size = Vector2(170, 44)
 	turn_panel.z_index = 140
 	var turn_panel_style := StyleBoxFlat.new()
@@ -2130,13 +2130,13 @@ func build_ui() -> void:
 	turn_panel.add_child(turn_label)
 
 	hand_count_label = Label.new()
-	hand_count_label.position = Vector2(150, 580)
+	hand_count_label.position = Vector2(150, 510)
 	hand_count_label.size = Vector2(200, 24)
 	hand_count_label.add_theme_font_size_override("font_size", ui_font(13))
 	hand_count_label.add_theme_color_override("font_color", Color(0.82, 0.88, 0.96))
 	add_child(hand_count_label)
 
-	status_label = Label.new(); status_label.position = Vector2(280, 276); status_label.size = Vector2(720, 32); status_label.horizontal_alignment = HORIZONTAL_ALIGNMENT_CENTER; status_label.vertical_alignment = VERTICAL_ALIGNMENT_CENTER; status_label.add_theme_font_size_override("font_size", ui_font(16)); status_label.add_theme_color_override("font_color", Color(0.96, 0.91, 0.72)); add_child(status_label)
+	status_label = Label.new(); status_label.position = Vector2(280, 260); status_label.size = Vector2(720, 32); status_label.horizontal_alignment = HORIZONTAL_ALIGNMENT_CENTER; status_label.vertical_alignment = VERTICAL_ALIGNMENT_CENTER; status_label.add_theme_font_size_override("font_size", ui_font(16)); status_label.add_theme_color_override("font_color", Color(0.96, 0.91, 0.72)); add_child(status_label)
 
 	end_turn_button = Button.new(); end_turn_button.text = "END TURN"; end_turn_button.position = Vector2(1075, 278); end_turn_button.size = Vector2(170, 58); end_turn_button.add_theme_font_size_override("font_size", ui_font(19)); end_turn_button.pressed.connect(end_player_turn); add_child(end_turn_button)
 
@@ -4330,7 +4330,7 @@ func _build_zone_highlights() -> void:
 
 		# Pulsing glow tween
 		var pulse := create_tween()
-		pulse.set_loops()
+		pulse.bind_node(glow).set_loops()
 		pulse.tween_property(glow, "modulate:a", 0.55, 0.7).set_trans(Tween.TRANS_SINE)
 		pulse.tween_property(glow, "modulate:a", 1.0, 0.7).set_trans(Tween.TRANS_SINE)
 
@@ -7705,8 +7705,9 @@ func refresh_ui(animate_new: bool = false, new_index: int = -1, new_player_side:
 func rebuild_hand() -> void:
 	clear_children(player_hand_area)
 	var count: int = player_hand.size()
-	var width: float = 142.0
-	var spacing: float = minf(104.0, 760.0 / float(maxi(1, count)))
+	var hand_scale: float = 0.78
+	var width: float = 142.0 * hand_scale
+	var spacing: float = minf(width + 8.0, (player_hand_area.size.x - width - 24.0) / float(maxi(1, count - 1)))
 	var total: float = width + spacing * float(maxi(0, count - 1))
 	var start_x: float = (player_hand_area.size.x - total) * 0.5
 	for i in range(count):
@@ -7715,9 +7716,13 @@ func rebuild_hand() -> void:
 		inspect_card["_ui_context"] = "hand"
 		inspect_card["_ui_index"] = i
 		view.setup(inspect_card, i, false, false)
-		view.position = Vector2(start_x + i * spacing, 12)
-		view.scale = Vector2(0.78, 0.78)
+		view.pivot_offset = Vector2.ZERO
+		view.position = Vector2(start_x + i * spacing, 8)
+		view.scale = Vector2(hand_scale, hand_scale)
+		view.base_scale = view.scale
 		view.base_position = view.position
+		view.base_z_index = i
+		view.z_index = i
 		view.card_chosen.connect(play_card)
 		view.drag_action_requested.connect(_on_card_drag_action)
 		view.inspect_requested.connect(show_card_details)
@@ -7909,7 +7914,7 @@ func _on_attack_drag_update(card_index: int, _context: String, global_pos: Vecto
 	attack_drag_line.clear_points()
 	attack_drag_line.add_point(start)
 	attack_drag_line.add_point(global_pos)
-	attack_drag_line.visible = true
+	attack_drag_line.visible = false
 
 	# Highlight the exact target under the pointer; dim invalid targets.
 	var guard_idx: int = first_guard_index(enemy_board)
@@ -8004,10 +8009,22 @@ func _on_card_drag_action(card_index: int, context: String, release_global: Vect
 func rebuild_enemy_hand() -> void:
 	clear_children(enemy_hand_area)
 	var count: int = enemy_hand.size()
-	var spacing: float = minf(46.0, 460.0 / float(maxi(1, count)))
-	var start_x: float = (enemy_hand_area.size.x - (126.0 + spacing * float(maxi(0, count - 1)))) * 0.5
+	var card_scale: float = 0.46
+	var width: float = 126.0 * card_scale
+	var spacing: float = minf(46.0, (enemy_hand_area.size.x - width) / float(maxi(1, count - 1)))
+	var total: float = width + spacing * float(maxi(0, count - 1))
+	var start_x: float = (enemy_hand_area.size.x - total) * 0.5
 	for i in range(count):
-		var view := CardView.new(); view.setup({}, i, true, true, enemy_class); view.scale = Vector2(0.58,0.58); view.position = Vector2(start_x + i * spacing, 0); view.rotation = deg_to_rad((i - count / 2.0) * 2.0); enemy_hand_area.add_child(view)
+		var view := CardView.new()
+		view.setup({}, i, true, true, enemy_class)
+		view.pivot_offset = Vector2.ZERO
+		view.scale = Vector2(card_scale, card_scale)
+		view.base_scale = view.scale
+		view.position = Vector2(start_x + i * spacing, 0)
+		view.base_position = view.position
+		view.rotation = 0.0
+		enemy_hand_area.add_child(view)
+
 
 func rebuild_board(area: Control, board: Array, player_side: bool, animate_new: bool, new_index: int) -> void:
 	if not is_instance_valid(area):
@@ -8015,9 +8032,9 @@ func rebuild_board(area: Control, board: Array, player_side: bool, animate_new: 
 	clear_children(area)
 	var gap: float = 18.0
 	var available_width: float = maxf(1.0, area.size.x - 12.0)
-	var desired_width: float = 5.0 * 142.0 + 4.0 * gap
-	var visual_scale: float = minf(0.78, available_width / desired_width)
-	visual_scale = maxf(0.58, visual_scale)
+	var slots: int = maxi(5, board.size())
+	var width_scale: float = (available_width - float(slots - 1) * gap) / (float(slots) * 142.0)
+	var visual_scale: float = maxf(0.1, minf(0.70, minf(width_scale, area.size.y / 186.0)))
 	var card_w: float = 142.0 * visual_scale
 	# All board entries (followers AND amulets) share the same layout row.
 	# Amulets occupy a slot visually identical in size to a follower card.
@@ -8038,9 +8055,12 @@ func rebuild_board(area: Control, board: Array, player_side: bool, animate_new: 
 			inspect_card["_ui_context"] = "player_board" if player_side else "enemy_board"
 			inspect_card["_ui_index"] = i
 			view.setup(inspect_card, i, false, false)
+			view.pivot_offset = Vector2.ZERO
 			view.scale = Vector2(visual_scale, visual_scale)
+			view.base_scale = view.scale
 			view.position = Vector2(slot_x, 0)
 			view.base_position = view.position
+			view.base_z_index = 10 + i
 			view.visible = true
 			view.modulate = Color.WHITE
 			view.z_index = 10 + i

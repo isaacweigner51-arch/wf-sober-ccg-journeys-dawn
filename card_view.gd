@@ -16,6 +16,8 @@ var compact := false
 var hidden_card := false
 var sleeve_class := ""
 var base_position := Vector2.ZERO
+var base_scale := Vector2.ONE
+var base_z_index := 0
 var selected := false
 
 var art_rect: TextureRect
@@ -74,6 +76,7 @@ var touch_hold_fired := false
 var drag_press_global := Vector2.ZERO
 var drag_origin_position := Vector2.ZERO
 var gesture_dragging := false
+var gesture_active := false
 var suppress_next_press := false
 const LONG_PRESS_SECONDS := 0.45
 const DRAG_THRESHOLD := 16.0
@@ -160,7 +163,9 @@ func _gui_input(event: InputEvent) -> void:
 		_gesture_motion(context)
 
 func _gesture_press(_context: String) -> void:
-	drag_press_global = get_global_mouse_position()
+	gesture_active = true
+	suppress_next_press = false
+	drag_press_global = get_parent().get_global_transform().affine_inverse() * get_global_mouse_position()
 	drag_origin_position = position
 	gesture_dragging = false
 	touch_holding = tap_to_inspect
@@ -168,6 +173,8 @@ func _gesture_press(_context: String) -> void:
 	touch_hold_fired = false
 
 func _gesture_motion(context: String) -> void:
+	if not gesture_active:
+		return
 	if touch_hold_fired:
 		return
 	# Track the pointer in global/screen space rather than this control's
@@ -177,22 +184,25 @@ func _gesture_motion(context: String) -> void:
 	# `scale` changes during hover/drag, which rescales any local-space
 	# delta relative to the true finger movement. Global position is
 	# unaffected by either, so it stays accurate throughout the gesture.
-	var current_global := get_global_mouse_position()
+	var current_global: Vector2 = get_parent().get_global_transform().affine_inverse() * get_global_mouse_position()
 	var delta := current_global - drag_press_global
 	if not gesture_dragging and delta.length() >= DRAG_THRESHOLD and context in ["hand", "player_board"]:
 		gesture_dragging = true
 		touch_holding = false
 		z_index = 500
-		var lift_tween := create_tween()
-		lift_tween.tween_property(self, "scale", Vector2(1.16, 1.16) if not compact else Vector2(1.1, 1.1), 0.08)
+		scale = base_scale
 		accept_event()
 	if gesture_dragging:
-		position = drag_origin_position + delta
+		if context == "hand":
+			position = drag_origin_position + delta
 		if context == "player_board":
 			drag_position_updated.emit(card_index, context, get_global_mouse_position())
 		accept_event()
 
 func _gesture_release(context: String, release_global: Vector2) -> void:
+	if not gesture_active:
+		return
+	gesture_active = false
 	touch_holding = false
 	var was_dragging := gesture_dragging
 	gesture_dragging = false
@@ -201,10 +211,12 @@ func _gesture_release(context: String, release_global: Vector2) -> void:
 		accept_event()
 	elif was_dragging and context in ["hand", "player_board"]:
 		suppress_next_press = true
+		position = base_position
+		scale = base_scale
+		z_index = base_z_index
 		drag_action_requested.emit(card_index, context, release_global)
 		accept_event()
-	if was_dragging:
-		_snap_back()
+
 
 func _snap_back() -> void:
 	if not is_instance_valid(self):
@@ -213,7 +225,7 @@ func _snap_back() -> void:
 	var tween := create_tween().set_parallel(true)
 	tween.set_trans(Tween.TRANS_BACK).set_ease(Tween.EASE_OUT)
 	tween.tween_property(self, "position", base_position, 0.18)
-	tween.tween_property(self, "scale", Vector2.ONE, 0.18)
+	tween.tween_property(self, "scale", base_scale, 0.18)
 
 
 func _keyword_definitions() -> Array:
@@ -556,9 +568,16 @@ func _build() -> void:
 
 func set_selected(value: bool) -> void:
 	selected = value
+	if str(data.get("_ui_context", "")) == "hand":
+		if not gesture_dragging:
+			position = base_position
+			scale = base_scale
+			rotation = 0.0
+		modulate = Color(1.1, 1.1, 0.8) if value else Color.WHITE
+		return
 	var tween := create_tween()
 	tween.set_trans(Tween.TRANS_BACK).set_ease(Tween.EASE_OUT)
-	tween.tween_property(self, "scale", Vector2(1.08, 1.08) if value else Vector2.ONE, 0.15)
+	tween.tween_property(self, "scale", base_scale * (1.03 if value else 1.0), 0.15)
 	modulate = Color(1.1, 1.1, 0.8) if value else Color.WHITE
 
 ## ── Rarity helper ─────────────────────────────────────────────────────────────
@@ -616,11 +635,11 @@ func play_attack_wind_up(lean_dir: Vector2) -> void:
 	# More dramatic squash-lean than before
 	var sx  := 0.66 if tier >= 4 else (0.72 if tier >= 3 else 0.78)
 	var sy  := 1.34 if tier >= 4 else (1.28 if tier >= 3 else 1.20)
-	var lean := 15.0 + tier * 3.5
+	var lean := 6.0 + tier * 1.0
 
 	var tw := create_tween().set_parallel(true)
 	tw.set_trans(Tween.TRANS_BACK).set_ease(Tween.EASE_OUT)
-	tw.tween_property(self, "scale",    Vector2(sx, sy),                   0.15)
+	tw.tween_property(self, "scale",    base_scale * Vector2(sx, sy),                   0.15)
 	tw.tween_property(self, "position", base_position + lean_dir * lean,   0.14)
 	tw.tween_property(self, "rotation", lean_dir.x * -0.20,               0.14)
 
@@ -647,18 +666,17 @@ func play_attack_lunge(toward_dir: Vector2) -> void:
 	# More aggressive stretch and distance than before
 	var sx    := 1.55 if tier >= 4 else (1.45 if tier >= 3 else 1.32)
 	var sy    := 0.58 if tier >= 4 else (0.65 if tier >= 3 else 0.74)
-	var lunge := 55.0 + tier * 8.0
+	var lunge := 24.0 + tier * 2.0
 
 	var tw := create_tween().set_parallel(true)
 	tw.set_trans(Tween.TRANS_BACK).set_ease(Tween.EASE_OUT)
-	tw.tween_property(self, "scale",    Vector2(sx, sy),                      0.06)
+	tw.tween_property(self, "scale",    base_scale * Vector2(sx, sy),                      0.06)
 	tw.tween_property(self, "position", base_position + toward_dir * lunge,   0.06)
 	tw.tween_property(self, "rotation", toward_dir.x * 0.14,                  0.06)
 
 	# Art slams into the strike — character is fully committed
 	_art_lunge(toward_dir)
-	scale *= 1.08
-	create_tween().tween_property(self, "scale", Vector2(sx, sy), 0.08)
+
 
 	# Explosive class-coloured flash on release
 	var base_flash := _class_combat_color()
@@ -678,7 +696,7 @@ func play_attack_settle() -> void:
 	_art_settle_to_home()
 	var tw := create_tween().set_parallel(true)
 	tw.set_trans(Tween.TRANS_SPRING).set_ease(Tween.EASE_OUT)
-	tw.tween_property(self, "scale",    Vector2.ONE,   0.34)
+	tw.tween_property(self, "scale",    base_scale,   0.34)
 	tw.tween_property(self, "position", base_position, 0.32)
 	tw.tween_property(self, "rotation", 0.0,           0.28)
 	# Brief satisfied faction-colour after-glow on landing
@@ -721,51 +739,19 @@ func play_buff_vfx(stat_text: String, color: Color) -> void:
 	pivot_offset = size * 0.5
 	var flash := Color(minf(color.r * 1.55, 2.4), minf(color.g * 1.55, 2.4), minf(color.b * 1.55, 2.4))
 	var tw := create_tween()
-	tw.tween_property(self, "scale", Vector2(1.14, 1.14), 0.11).set_trans(Tween.TRANS_BACK).set_ease(Tween.EASE_OUT)
+	tw.tween_property(self, "scale", base_scale * 1.06, 0.11).set_trans(Tween.TRANS_BACK).set_ease(Tween.EASE_OUT)
 	tw.parallel().tween_property(self, "modulate", flash, 0.09)
-	tw.tween_property(self, "scale", Vector2.ONE, 0.24).set_trans(Tween.TRANS_BACK).set_ease(Tween.EASE_OUT)
+	tw.tween_property(self, "scale", base_scale, 0.24).set_trans(Tween.TRANS_BACK).set_ease(Tween.EASE_OUT)
 	tw.parallel().tween_property(self, "modulate", Color.WHITE, 0.22)
 
 func summon_animation() -> void:
-	# SV-style slam: drop from above → squash on impact → bounce settle
-	pivot_offset = custom_minimum_size * 0.5
-	var tier    := _rarity_tier_val()
-	var land_y  := position.y
-	var drop_h  := 220.0 + tier * 35.0
-	var drop_d  := 0.55 if tier >= 4 else 0.62
+	position = base_position
+	scale = base_scale
+	rotation = 0.0
+	modulate = Color(1.5, 1.5, 1.5, 0.35)
+	var reveal := create_tween()
+	reveal.tween_property(self, "modulate", Color.WHITE, 0.25)
 
-	# Start: high above, tilted, semi-transparent
-	position.y = land_y - drop_h
-	scale = Vector2(0.72 + tier * 0.035, 0.72 + tier * 0.035)
-	rotation   = randf_range(-0.12, 0.12)
-	modulate = Color(2.0 + tier * 0.25, 2.0 + tier * 0.25, 2.0 + tier * 0.25, 0.0)
-
-	# Phase 1 — drop fast, squash as it lands
-	var slam := create_tween().set_parallel(true)
-	slam.set_trans(Tween.TRANS_QUAD).set_ease(Tween.EASE_IN)
-	slam.tween_property(self, "position:y",  land_y,           drop_d)
-	slam.tween_property(self, "scale", Vector2(1.22 + tier * 0.04, 0.78 - tier * 0.03), drop_d)
-	slam.tween_property(self, "rotation",    0.0,              drop_d * 0.7)
-	var summon_flash: Color = _faction_flash_color()
-	if tier >= 6:
-			summon_flash = Color(0.35, 0.90, 1.0, 1.0)
-	elif tier >= 5:
-		summon_flash = Color(1.0, 0.28, 0.08, 1.0)
-	elif tier >= 4:
-		summon_flash = Color(0.65, 0.30, 1.0, 1.0)
-	elif tier >= 3:
-		summon_flash = Color(1.0, 0.72, 0.12, 1.0)
-	elif tier >= 2:
-		summon_flash = Color(0.82, 0.88, 0.95, 1.0)
-	
-	slam.tween_property(self, "modulate", summon_flash, drop_d * 0.45)
-
-	# Phase 2 — spring back out of squash into normal
-	var bounce := create_tween().set_parallel(true)
-	bounce.set_trans(Tween.TRANS_BACK).set_ease(Tween.EASE_OUT)
-	bounce.tween_property(self, "scale",    Vector2.ONE,   0.30).set_delay(drop_d)
-	bounce.tween_property(self, "modulate", Color.WHITE,   0.24).set_delay(drop_d)
-	bounce.tween_property(self, "rotation", 0.0,           0.12).set_delay(drop_d)
 
 func _faction_flash_color() -> Color:
 	var faction := str(data.get("faction", str(data.get("class", ""))))
@@ -816,6 +802,8 @@ func phoenix_death_animation() -> void:
 	tween.tween_property(self, "scale", Vector2(1.3, 1.3), 0.42)
 
 func _hover_on() -> void:
+	if str(data.get("_ui_context", "")) in ["hand", "player_board", "enemy_board"]:
+		return
 	if hidden_card or display_mode == DisplayMode.PREVIEW:
 		return
 	hovering = true
@@ -828,6 +816,8 @@ func _hover_on() -> void:
 	tween.tween_property(self, "position:y", base_position.y - lift, 0.12)
 
 func _hover_off() -> void:
+	if str(data.get("_ui_context", "")) in ["hand", "player_board", "enemy_board"]:
+		return
 	hovering = false
 	rotation = 0.0
 	if hidden_card or selected or display_mode == DisplayMode.PREVIEW:
@@ -876,7 +866,7 @@ func _process(delta: float) -> void:
 			if bool(data.get("evolved", false)):
 				base_alpha += epic_pulse * 0.15
 		living_glow.modulate.a = base_alpha
-	if art_rect != null and not hidden_card:
+	if art_rect != null and not hidden_card and not _idle_paused:
 		var drift := Vector2(sin(shimmer_time * 0.72 + idle_phase) * 1.8, cos(shimmer_time * 0.58 + idle_phase) * 1.2)
 		# Legendary+: character floats up and down inside the art window
 		var float_y := 0.0
@@ -894,10 +884,10 @@ func _process(delta: float) -> void:
 		shine_strip.color = Color(0.92, 0.98, 1.0, 0.16 if cycle > 0.35 and cycle < 3.2 else 0.0)
 	# PREVIEW mode: no scale/rotation animation — card size is fixed by the slot.
 	if display_mode == DisplayMode.BATTLEFIELD:
-		if not _idle_paused:
+		if not _idle_paused and str(data.get("_ui_context", "")) != "hand":
 			if bool(data.get("can_attack", false)) and not hidden_card and not hovering:
 				var attack_pulse := 1.0 + sin(shimmer_time * 3.6 + idle_phase) * 0.012
-				scale = Vector2(attack_pulse, attack_pulse)
+				scale = base_scale * attack_pulse
 			elif not hovering and not hidden_card and tier >= 1:
 				# Rarity-scaled breathing for idle (non-attacking) cards
 				var breath_amp := 0.0
@@ -909,8 +899,8 @@ func _process(delta: float) -> void:
 				if bool(data.get("evolved", false)):
 					breath_amp *= 1.4
 				var breath := 1.0 + sin(shimmer_time * 1.55 + idle_phase) * breath_amp
-				scale = Vector2(breath, breath)
-		if hovering and not hidden_card:
+				scale = base_scale * breath
+		if hovering and not hidden_card and str(data.get("_ui_context", "")) != "hand":
 			var local_mouse: Vector2 = get_local_mouse_position()
 			var x_ratio: float = clampf((local_mouse.x / maxf(size.x, 1.0)) - 0.5, -0.5, 0.5)
 			rotation = x_ratio * 0.10

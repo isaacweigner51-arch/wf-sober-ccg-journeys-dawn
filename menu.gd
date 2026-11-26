@@ -2066,7 +2066,7 @@ func show_home() -> void:
 	art_frame.add_child(art)
 
 	# Portrait breathing animation
-	var art_tween := create_tween().set_loops()
+	var art_tween := art.create_tween().set_loops()
 	art_tween.set_trans(Tween.TRANS_SINE).set_ease(Tween.EASE_IN_OUT)
 	art_tween.tween_property(art, "position:y", 10.0, 3.0)
 	art_tween.tween_property(art, "position:y",  18.0, 3.0)
@@ -2115,7 +2115,7 @@ func show_home() -> void:
 	glow_overlay.set_anchors_and_offsets_preset(Control.PRESET_FULL_RECT)
 	glow_overlay.mouse_filter = Control.MOUSE_FILTER_IGNORE
 	art_frame.add_child(glow_overlay)
-	var glow_tween := create_tween().set_loops()
+	var glow_tween := glow_overlay.create_tween().set_loops()
 	glow_tween.set_trans(Tween.TRANS_SINE).set_ease(Tween.EASE_IN_OUT)
 	glow_tween.tween_property(glow_overlay, "color:a", 0.12, 2.2)
 	glow_tween.tween_property(glow_overlay, "color:a", 0.02, 2.2)
@@ -2230,7 +2230,7 @@ func show_home() -> void:
 	enter.add_theme_color_override("font_color",       Color(0.04, 0.03, 0.01))
 	enter.add_theme_color_override("font_hover_color", Color(0.04, 0.03, 0.01))
 	# Pulsing scale animation — draws the eye unmistakably to the main CTA
-	var btn_tween := create_tween().set_loops()
+	var btn_tween := enter.create_tween().set_loops()
 	btn_tween.set_trans(Tween.TRANS_SINE).set_ease(Tween.EASE_IN_OUT)
 	btn_tween.tween_property(enter, "modulate", Color(1.15, 1.10, 0.85), 1.1)
 	btn_tween.tween_property(enter, "modulate", Color(1.0,  1.0,  1.0),  1.1)
