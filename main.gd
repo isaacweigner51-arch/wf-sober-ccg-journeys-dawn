@@ -411,6 +411,8 @@ func load_battle_setup() -> void:
 	var _scfg := ConfigFile.new()
 	if _scfg.load("user://journeys_dawn_profile.cfg") == OK:
 		player_sleeve_id = str(_scfg.get_value("cosmetics", "equipped_sleeve", ""))
+		if player_sleeve_id == "sponsor" and not bool(_scfg.get_value("trials", "sponsor_sleeve_unlocked", false)):
+			player_sleeve_id = ""
 
 func _process(delta: float) -> void:
 	# ── Online sync watchdog (runs regardless of player_turn_active) ────────
@@ -2061,8 +2063,8 @@ func build_ui() -> void:
 	# A small stack of face-down cards showing the player's equipped sleeve.
 	# Positioned left of the hand tray so it's always visible during play.
 	var deck_pile_node := Control.new()
-	deck_pile_node.position = Vector2(6, 590)
-	deck_pile_node.size = Vector2(84, 120)
+	deck_pile_node.position = Vector2(70, 550)
+	deck_pile_node.size = Vector2(110, 138)
 	deck_pile_node.z_index = 115
 	add_child(deck_pile_node)
 	# Three stacked cards with slight offsets for the "pile" illusion.
@@ -2070,14 +2072,15 @@ func build_ui() -> void:
 	for si in range(3):
 		var dc := CardView.new()
 		dc.setup({}, si, false, true, sleeve_key)
-		dc.scale = Vector2(0.44, 0.44)
+		dc.pivot_offset = Vector2.ZERO
+		dc.scale = Vector2(0.70, 0.70)
 		dc.position = Vector2(float(2 - si) * 2.0, float(2 - si) * 2.0)
 		dc.mouse_filter = Control.MOUSE_FILTER_IGNORE
 		deck_pile_node.add_child(dc)
 	# Deck count label beneath the pile.
 	_player_deck_count_label = Label.new()
-	_player_deck_count_label.position = Vector2(6, 708)
-	_player_deck_count_label.size = Vector2(80, 22)
+	_player_deck_count_label.position = Vector2(70, 688)
+	_player_deck_count_label.size = Vector2(104, 22)
 	_player_deck_count_label.horizontal_alignment = HORIZONTAL_ALIGNMENT_CENTER
 	_player_deck_count_label.add_theme_font_size_override("font_size", ui_font(12))
 	_player_deck_count_label.add_theme_color_override("font_color", Color(0.78, 0.88, 1.0, 0.85))
@@ -2278,7 +2281,7 @@ func build_turn_timer() -> void:
 	timer_panel.size = Vector2(218, 54)
 	var timer_style := StyleBoxFlat.new()
 	timer_style.bg_color = Color(0.025, 0.055, 0.085, 0.96)
-	timer_style.border_color = Color(0.76, 0.88, 1.0)
+	timer_style.border_color = Color(0.90, 0.72, 0.38)
 	timer_style.set_border_width_all(2)
 	timer_style.set_corner_radius_all(12)
 	timer_panel.add_theme_stylebox_override("panel", timer_style)
@@ -2288,7 +2291,7 @@ func build_turn_timer() -> void:
 	turn_timer_label.position = Vector2(8, 2)
 	turn_timer_label.size = Vector2(202, 20)
 	turn_timer_label.horizontal_alignment = HORIZONTAL_ALIGNMENT_CENTER
-	turn_timer_label.add_theme_font_size_override("font_size", ui_font(13))
+	turn_timer_label.add_theme_font_size_override("font_size", ui_font(16))
 	turn_timer_label.text = "TURN TIME  75"
 	timer_panel.add_child(turn_timer_label)
 
@@ -2445,13 +2448,14 @@ const EVOLUTION_TIER_GLOWS: Array[Color] = [
 ]
 const EVOLUTION_TIER_SIZES: Array[int] = [34, 42, 50, 58]
 const EVOLUTION_TIER_POS: Array[Vector2] = [
-	Vector2(10, 96), Vector2(52, 84), Vector2(102, 72), Vector2(160, 60)
+	Vector2(18, 76), Vector2(62, 68),
+	Vector2(112, 60), Vector2(170, 52)
 ]
 
 func build_evolution_panel() -> void:
 	var panel := Panel.new()
-	panel.position = Vector2(16, 546)
-	panel.size = Vector2(236, 130)
+	panel.position = Vector2(8, 398)
+	panel.size = Vector2(248, 142)
 	panel.z_index = 120
 	var panel_style := StyleBoxFlat.new()
 	panel_style.bg_color = Color(0.03, 0.045, 0.075, 0.92)
@@ -2541,7 +2545,7 @@ func build_evolution_panel() -> void:
 		# A colored shadow doubles as a soft glow halo around the rune,
 		# instead of every tier sharing one flat blue square.
 		normal.shadow_color = Color(glow_color.r, glow_color.g, glow_color.b, 0.55)
-		normal.shadow_size = 6 + i * 2
+		normal.shadow_size = 4 + i
 		orb.add_theme_stylebox_override("normal", normal)
 		var hover: StyleBoxFlat = normal.duplicate() as StyleBoxFlat
 		hover.bg_color = tier_color.lightened(0.22)
@@ -4820,15 +4824,17 @@ func show_second_chance() -> void:
 		b.clip_contents = true
 		b.custom_minimum_size = Vector2.ZERO
 		var normal := StyleBoxFlat.new()
-		normal.bg_color = Color(0.035, 0.065, 0.12, 0.99)
+		normal.bg_color = Color.TRANSPARENT
 		normal.border_color = class_accent_color(selected_class)
-		normal.set_border_width_all(3)
+		normal.set_border_width_all(0)
 		normal.set_corner_radius_all(15)
 		b.add_theme_stylebox_override("normal", normal)
 		var hover := normal.duplicate() as StyleBoxFlat
 		hover.border_color = Color(1.0,0.84,0.35)
 		hover.set_border_width_all(5)
-		b.add_theme_stylebox_override("hover", hover)
+		b.add_theme_stylebox_override("hover", normal)
+		b.add_theme_stylebox_override("pressed", normal)
+		b.add_theme_stylebox_override("hover_pressed", normal)
 
 		# Render the same complete card used in battle so the mulligan shows
 		# its artwork, name, rarity, stats, keywords, and full effect together.
@@ -4844,9 +4850,9 @@ func show_second_chance() -> void:
 		full_card.mouse_filter = Control.MOUSE_FILTER_IGNORE
 		# Scale 1.58× fills the 205×300 slot exactly (142×1.58=224 clipped to
 		# 205 wide; 186×1.58=294 clipped to 300 tall by clip_contents on slot).
-		full_card.scale = Vector2(1.58, 1.58)
+		full_card.scale = Vector2(1.40, 1.40)
 		full_card.pivot_offset = Vector2.ZERO
-		full_card.position = Vector2((205.0 - 142.0 * 1.58) * 0.5, (300.0 - 186.0 * 1.58) * 0.5)
+		full_card.position = Vector2((205.0 - 142.0 * 1.40) * 0.5, (300.0 - 186.0 * 1.40) * 0.5)
 		b.add_child(full_card)
 
 		b.pressed.connect(func():
@@ -4854,10 +4860,12 @@ func show_second_chance() -> void:
 				return
 			if second_chance_selected.has(index):
 				second_chance_selected.erase(index)
-				b.modulate = Color.WHITE
+				b.add_theme_stylebox_override("normal", normal)
+				b.add_theme_stylebox_override("hover", normal)
 			else:
 				second_chance_selected.append(index)
-				b.modulate = Color(0.55, 0.85, 1.0)
+				b.add_theme_stylebox_override("normal", hover)
+				b.add_theme_stylebox_override("hover", hover)
 			update_second_chance_summary()
 		)
 		second_chance_overlay.add_child(b)
@@ -7676,6 +7684,11 @@ func refresh_ui(animate_new: bool = false, new_index: int = -1, new_player_side:
 	safe_set_text(momentum_button, "MOMENTUM\n%d CHARGE%s" % [player_momentum, "" if player_momentum == 1 else "S"])
 	safe_set_disabled(momentum_button, not player_turn_active or momentum_used_this_turn or player_momentum <= 0 or busy or game_over)
 	safe_set_text(momentum_label, "Opponent Momentum: %d" % enemy_momentum)
+	if is_instance_valid(momentum_button):
+		momentum_button.visible = player_momentum > 0
+	if is_instance_valid(momentum_label):
+		momentum_label.visible = enemy_momentum > 0
+
 	if is_instance_valid(end_turn_button):
 		end_turn_button.disabled = game_over or busy or not player_turn_active
 	update_dynamic_music()
@@ -7771,7 +7784,10 @@ func show_card_details(card_data: Dictionary) -> void:
 	add_child(card_detail_panel)
 
 	var preview := CardView.new()
-	preview.setup(card_data.duplicate(true), -1, false, false)
+	var preview_data := card_data.duplicate(true)
+	preview_data.erase("_ui_context")
+	preview.display_mode = CardView.DisplayMode.PREVIEW
+	preview.setup(preview_data, -1, false, false)
 	preview.position = Vector2(109, 24)
 	preview.mouse_filter = Control.MOUSE_FILTER_IGNORE
 	card_detail_panel.add_child(preview)
@@ -7786,7 +7802,7 @@ func show_card_details(card_data: Dictionary) -> void:
 	card_detail_panel.add_child(title)
 
 	var type_line := Label.new()
-	var type_text := "RECOVERY SKILL" if bool(card_data.get("is_amulet", false)) else "%s • %s/%s" % [str(card_data.get("faction", card_data.get("class", "Neutral"))), str(card_data.get("attack", 0)), str(card_data.get("health", 0))]
+	var type_text := "AMULET" if bool(card_data.get("is_amulet", false)) else "%s • %s/%s" % [str(card_data.get("faction", card_data.get("class", "Neutral"))), str(card_data.get("attack", 0)), str(card_data.get("health", 0))]
 	type_line.text = "%d PP • %s • %s" % [int(card_data.get("cost", 0)), str(card_data.get("rarity", "Bronze")), type_text]
 	type_line.position = Vector2(24, 265)
 	type_line.size = Vector2(312, 30)
@@ -7794,24 +7810,40 @@ func show_card_details(card_data: Dictionary) -> void:
 	type_line.add_theme_font_size_override("font_size", ui_font(15))
 	card_detail_panel.add_child(type_line)
 
-	var rules := RichTextLabel.new()
-	rules.text = str(card_data.get("display_text", card_data.get("text", "No additional effect.")))
-	rules.position = Vector2(28, 307)
-	rules.size = Vector2(304, 190)
-	rules.fit_content = false
-	rules.scroll_active = true
+	var full_effect := str(card_data.get("display_text", "")).strip_edges()
+	if str(card_data.get("ability", "")) == "daily_progress" and str(card_data.get("name", "")) == "Daily Progress":
+		full_effect = "Amulet — stays on the board and has no Attack or Defense. It cannot be attacked or damaged, and can only be removed by effects that specifically target an Amulet. End a turn with 0 PP to gain Progress. At 3 Progress gain +1 maximum PP; at 6 transform into A Life Rebuilt."
+	else:
+		for field in ["effect", "text"]:
+			var extra := str(preview.data.get(field, "")).strip_edges()
+			if not extra.is_empty() and not full_effect.contains(extra):
+				if extra.contains(full_effect):
+					full_effect = extra
+				else:
+					full_effect += "\n\n" + extra
+	var scroll := ScrollContainer.new()
+	scroll.position = Vector2(28, 307)
+	scroll.size = Vector2(304, 190)
+	scroll.horizontal_scroll_mode = ScrollContainer.SCROLL_MODE_DISABLED
+	scroll.vertical_scroll_mode = ScrollContainer.SCROLL_MODE_SHOW_ALWAYS
+	scroll.mouse_filter = Control.MOUSE_FILTER_STOP
+	card_detail_panel.add_child(scroll)
+	var rules := Label.new()
+	rules.text = full_effect if not full_effect.is_empty() else "No additional effect."
+	rules.custom_minimum_size.x = 278
+	rules.size_flags_horizontal = Control.SIZE_EXPAND_FILL
 	rules.autowrap_mode = TextServer.AUTOWRAP_WORD_SMART
-	rules.add_theme_font_size_override("normal_font_size", ui_font(16))
-	card_detail_panel.add_child(rules)
-
-	var hint := Label.new()
-	hint.text = "Hold to read • Drag to play or attack"
-	hint.position = Vector2(30, 510)
-	hint.size = Vector2(300, 25)
-	hint.horizontal_alignment = HORIZONTAL_ALIGNMENT_CENTER
-	hint.modulate = Color(0.72, 0.82, 0.92)
-	hint.add_theme_font_size_override("font_size", ui_font(12))
-	card_detail_panel.add_child(hint)
+	rules.mouse_filter = Control.MOUSE_FILTER_IGNORE
+	rules.add_theme_font_size_override("font_size", ui_font(16))
+	scroll.add_child(rules)
+	for direction in [-1, 1]:
+		var step := Button.new()
+		step.text = "UP" if direction < 0 else "DOWN"
+		step.position = Vector2(28 if direction < 0 else 188, 507)
+		step.size = Vector2(144, 30)
+		var delta: int = int(direction) * 90
+		step.pressed.connect(func(): scroll.scroll_vertical += delta)
+		card_detail_panel.add_child(step)
 
 	var close := Button.new()
 	close.text = "CLOSE"
@@ -8110,6 +8142,7 @@ func _make_board_amulet_slot(am: Dictionary, board_index: int, player_side: bool
 	var art_clip := Panel.new()
 	art_clip.position = Vector2(8, 8); art_clip.size = Vector2(126, 104)
 	art_clip.clip_contents = true; art_clip.z_index = 1
+	art_clip.mouse_filter = Control.MOUSE_FILTER_IGNORE
 	var ac_st := StyleBoxFlat.new()
 	ac_st.bg_color = Color(0.02, 0.03, 0.06)
 	ac_st.set_corner_radius_all(7)
@@ -8194,10 +8227,16 @@ func _make_board_amulet_slot(am: Dictionary, board_index: int, player_side: bool
 		eff_lbl.mouse_filter = Control.MOUSE_FILTER_IGNORE
 		slot.add_child(eff_lbl)
 
+	var inspect := Button.new()
+	inspect.text = "i"
+	inspect.tooltip_text = "Inspect full amulet ability"
+	inspect.position = Vector2(111, 42)
+	inspect.size = Vector2(22, 22)
+	inspect.z_index = 3
+	inspect.focus_mode = Control.FOCUS_NONE
+	inspect.pressed.connect(func(): show_card_details(am.duplicate(true)))
+	slot.add_child(inspect)
 	# Tap to reveal full tooltip
-	var am_name := str(am.get("name", "Amulet"))
-	var am_text := str(am.get("display_text", am.get("text", "")))
-	var am_accent := accent
 	slot.gui_input.connect(func(ev: InputEvent):
 		var pressed := false
 		if ev is InputEventMouseButton and (ev as InputEventMouseButton).button_index == MOUSE_BUTTON_LEFT:
@@ -8205,7 +8244,7 @@ func _make_board_amulet_slot(am: Dictionary, board_index: int, player_side: bool
 		elif ev is InputEventScreenTouch:
 			pressed = (ev as InputEventScreenTouch).pressed
 		if pressed:
-			_show_amulet_tooltip(slot, am_name, am_text, am_accent)
+			show_card_details(am.duplicate(true))
 	)
 	return slot
 

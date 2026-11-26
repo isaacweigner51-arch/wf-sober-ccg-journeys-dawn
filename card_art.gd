@@ -55,7 +55,7 @@ func resolve(cd: Dictionary) -> Texture2D:
 			return rebuilt_texture
 
 	if card_id == "jd-072":
-		var recovery_texture: Texture2D = _load_path("res://assets/cards/full/jd-072.tres")
+		var recovery_texture: Texture2D = _load_path("res://assets/cards/full/jd-072.jpg")
 		if recovery_texture != null:
 			return recovery_texture
 

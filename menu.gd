@@ -6115,18 +6115,21 @@ func show_store() -> void:
 	var p := Panel.new(); p.position=Vector2(90,145); p.size=Vector2(1100,440); p.add_theme_stylebox_override("panel",style(Color(0.72,0.46,0.95),18)); root_layer.add_child(p)
 	label("BOOSTER PACKS",Vector2(25,18),Vector2(1050,45),32,p).horizontal_alignment=HORIZONTAL_ALIGNMENT_CENTER
 	label("Every pack contains 7 cards • Duplicate protection • Signature Platinum guaranteed by pack 80",Vector2(70,62),Vector2(960,35),17,p).horizontal_alignment=HORIZONTAL_ALIGNMENT_CENTER
-	button("5 PACKS\n200 GOLD",Vector2(35,120),Vector2(190,92),buy_gold,p)
-	button("5 PACKS\n%s" % BillingManager.formatted_price("wf_sober_packs_5", "$2.99"),Vector2(245,120),Vector2(190,92),func(): buy_cash("wf_sober_packs_5"),p)
-	button("15 PACKS\n%s" % BillingManager.formatted_price("wf_sober_packs_15", "$7.99"),Vector2(455,120),Vector2(190,92),func(): buy_cash("wf_sober_packs_15"),p)
-	button("40 PACKS\n%s" % BillingManager.formatted_price("wf_sober_packs_40", "$19.99"),Vector2(665,120),Vector2(190,92),func(): buy_cash("wf_sober_packs_40"),p)
-	button("80 PACKS\n%s" % BillingManager.formatted_price("wf_sober_packs_80", "$39.99"),Vector2(875,120),Vector2(190,92),func(): buy_cash("wf_sober_packs_80"),p)
-	button("OPEN OWNED PACKS",Vector2(185,265),Vector2(280,58),show_pack_opening,p)
-	button("BUILD A DECK",Vector2(485,265),Vector2(220,58),show_deck_builder,p)
-	button("SLEEVES",Vector2(725,265),Vector2(100,58),show_sleeves,p)
-	button("CHECK PURCHASES",Vector2(835,265),Vector2(165,58),BillingManager.restore_pending_purchases,p)
-	button("PULL ODDS",Vector2(1010,265),Vector2(65,58),func(): show_pack_odds(show_store),p)
+	for i in range(5):
+		var display_pack := build_pack_visual(Vector2(82 + i * 210, 104), Vector2(96, 132), p)
+		display_pack.mouse_filter = Control.MOUSE_FILTER_IGNORE
+	button("5 PACKS\n200 GOLD",Vector2(35,244),Vector2(190,64),buy_gold,p)
+	button("5 PACKS\n%s" % BillingManager.formatted_price("wf_sober_packs_5", "$2.99"),Vector2(245,244),Vector2(190,64),func(): buy_cash("wf_sober_packs_5"),p)
+	button("15 PACKS\n%s" % BillingManager.formatted_price("wf_sober_packs_15", "$7.99"),Vector2(455,244),Vector2(190,64),func(): buy_cash("wf_sober_packs_15"),p)
+	button("40 PACKS\n%s" % BillingManager.formatted_price("wf_sober_packs_40", "$19.99"),Vector2(665,244),Vector2(190,64),func(): buy_cash("wf_sober_packs_40"),p)
+	button("80 PACKS\n%s" % BillingManager.formatted_price("wf_sober_packs_80", "$39.99"),Vector2(875,244),Vector2(190,64),func(): buy_cash("wf_sober_packs_80"),p)
+	button("OPEN OWNED PACKS",Vector2(185,320),Vector2(280,58),show_pack_opening,p)
+	button("BUILD A DECK",Vector2(485,320),Vector2(220,58),show_deck_builder,p)
+	button("SLEEVES",Vector2(725,320),Vector2(100,58),show_sleeves,p)
+	button("CHECK PURCHASES",Vector2(835,320),Vector2(165,58),BillingManager.restore_pending_purchases,p)
+	button("PULL ODDS",Vector2(1010,320),Vector2(65,58),func(): show_pack_odds(show_store),p)
 	var billing_text := "Google Play Billing connected" if BillingManager.is_available() else "Cash purchases activate in an installed Google Play test/release build"
-	label(billing_text,Vector2(150,345),Vector2(800,34),16,p).horizontal_alignment=HORIZONTAL_ALIGNMENT_CENTER
+	label(billing_text,Vector2(150,392),Vector2(800,34),16,p).horizontal_alignment=HORIZONTAL_ALIGNMENT_CENTER
 	status_label = label("Next guaranteed Signature Platinum: %d packs" % (80-platinum_pity),Vector2(300,610),Vector2(680,44),20); status_label.horizontal_alignment=HORIZONTAL_ALIGNMENT_CENTER
 
 func buy_gold() -> void:
@@ -6268,6 +6271,18 @@ func build_pack_visual(pos: Vector2, size_value: Vector2, parent: Control = root
 	body.mouse_filter = Control.MOUSE_FILTER_IGNORE
 	pack.add_child(body)
 
+	var sleeve_path := "res://assets/cards/sleeves/journeys_dawn.png"
+	if ResourceLoader.exists(sleeve_path, "Texture2D"):
+		body.texture = load(sleeve_path) as Texture2D
+		body.expand_mode = TextureRect.EXPAND_IGNORE_SIZE
+		body.stretch_mode = TextureRect.STRETCH_KEEP_ASPECT_CENTERED
+		body.position = Vector2(4, 4)
+		body.size = size_value - Vector2(8, 24)
+		var pack_caption := label("7 CARDS", Vector2(0, size_value.y - 22), Vector2(size_value.x, 18), 12, pack)
+		pack_caption.horizontal_alignment = HORIZONTAL_ALIGNMENT_CENTER
+		pack_caption.mouse_filter = Control.MOUSE_FILTER_IGNORE
+		return pack
+
 	var emblem := label("✦", Vector2(0, size_value.y * 0.22), size_value, 54, pack)
 	emblem.horizontal_alignment = HORIZONTAL_ALIGNMENT_CENTER
 	emblem.add_theme_color_override("font_color", Color(0.85, 0.9, 1.0, 0.9))
@@ -6276,7 +6291,7 @@ func build_pack_visual(pos: Vector2, size_value: Vector2, parent: Control = root
 	wordmark.horizontal_alignment = HORIZONTAL_ALIGNMENT_CENTER
 	wordmark.add_theme_color_override("font_color", GOLD_COLOR)
 
-	var subtitle := label("BOOSTER PACK  •  5 CARDS", Vector2(0, size_value.y * 0.60), size_value, 12, pack)
+	var subtitle := label("BOOSTER PACK  •  7 CARDS", Vector2(0, size_value.y * 0.60), size_value, 12, pack)
 	subtitle.horizontal_alignment = HORIZONTAL_ALIGNMENT_CENTER
 	subtitle.add_theme_color_override("font_color", Color(0.78, 0.84, 0.94))
 
@@ -6681,7 +6696,7 @@ func _show_sequential_pack_reveal(pulled: Array, platinum_hit: bool,
 	# 7 cards × 168 px + 6 × 10 px gap = 1,258 px — fits the 1,280 px viewport.
 	for i in range(pulled.size()):
 		var pos := Vector2(22 + i * 178, 192)
-		var back := pack_card_back(pos, Vector2(168, 255))
+		var back := pack_card_back(pos, Vector2(168, 220))
 		root_layer.add_child(back)
 		backs.append(back)
 
@@ -6833,6 +6848,16 @@ func pack_card_back(pos: Vector2, size_value: Vector2) -> Panel:
 	style.shadow_color = Color(0, 0, 0, 0.55)
 	style.shadow_size = 6
 	back.add_theme_stylebox_override("panel", style)
+	var path := "res://assets/cards/sleeves/journeys_dawn.png"
+	if ResourceLoader.exists(path, "Texture2D"):
+		var art := TextureRect.new()
+		art.texture = load(path) as Texture2D
+		art.expand_mode = TextureRect.EXPAND_IGNORE_SIZE
+		art.stretch_mode = TextureRect.STRETCH_SCALE
+		art.mouse_filter = Control.MOUSE_FILTER_IGNORE
+		art.size = size_value
+		back.add_child(art)
+		return back
 	var glyph := label("✦", Vector2(0, size_value.y / 2.0 - 34), size_value, 40, back)
 	glyph.horizontal_alignment = HORIZONTAL_ALIGNMENT_CENTER
 	glyph.add_theme_color_override("font_color", Color(0.72, 0.82, 1.0, 0.85))
@@ -6881,8 +6906,8 @@ func show_pack_results(pulled: Array, platinum_hit: bool, sleeve_pulled: String 
 	# 7 cards × 168 px + 6 × 10 px gap = 1,258 px — fits the 1,280 px viewport.
 	# Old step of 244 placed card 7 at x = 1,519, completely off-screen.
 	for i in range(pulled.size()):
-		var pos := Vector2(22 + i * 178, 186 if sleeve_pulled != "" else 178)
-		var back := pack_card_back(pos, Vector2(168, 300))
+		var pos := Vector2(22 + i * 178, 210 if sleeve_pulled != "" else 202)
+		var back := pack_card_back(pos, Vector2(168, 220))
 		root_layer.add_child(back)
 		backs.append(back)
 	button("OPEN ANOTHER (%d)" % pack_inventory,Vector2(255,550),Vector2(230,55),show_pack_opening)
@@ -6967,7 +6992,7 @@ func show_bulk_pack_results(pulled: Array, pack_count: int, platinum_count: int)
 	for cd in sorted_pulled:
 		var wrap := VBoxContainer.new()
 		wrap.custom_minimum_size = Vector2(160, 246)
-		var cp := card_panel(cd, Vector2.ZERO, Vector2(160, 236))
+		var cp := _pack_shared_card(cd, Vector2.ZERO, Vector2(160, 236))
 		cp.modulate.a = 0.0
 		wrap.add_child(cp)
 		grid.add_child(wrap)
@@ -7021,13 +7046,13 @@ func _animate_pack_reveal(pulled: Array, backs: Array, platinum_hit: bool) -> vo
 		# that snaps straight to zero width reads as a UI wipe, not a card
 		# physically turning over.
 		var pre_flip := create_tween().set_parallel(true)
-		pre_flip.tween_property(back, "scale:y", 1.05, 0.05).set_trans(Tween.TRANS_SINE)
+		pre_flip.tween_property(back, "scale:y", 1.0, 0.05).set_trans(Tween.TRANS_SINE)
 		pre_flip.tween_property(back, "rotation", 0.03, 0.05)
 		await pre_flip.finished
 		play_pack_sfx("card_flip_whoosh", -3.0)
 		var flip_out := create_tween().set_parallel(true)
 		flip_out.tween_property(back, "scale:x", 0.0, 0.14).set_trans(Tween.TRANS_QUAD).set_ease(Tween.EASE_IN)
-		flip_out.tween_property(back, "scale:y", 0.94, 0.14).set_trans(Tween.TRANS_QUAD).set_ease(Tween.EASE_IN)
+		flip_out.tween_property(back, "scale:y", 1.0, 0.14).set_trans(Tween.TRANS_QUAD).set_ease(Tween.EASE_IN)
 		flip_out.tween_property(back, "rotation", 0.0, 0.14)
 		await flip_out.finished
 		if not is_instance_valid(back):
@@ -7041,7 +7066,7 @@ func _animate_pack_reveal(pulled: Array, backs: Array, platinum_hit: bool) -> vo
 		var is_shiny_pull := bool(cd.get("is_shiny", false))
 		play_pack_sfx(str(PACK_REVEAL_SFX.get(rarity, "draw")))
 		pack_rarity_burst(pos + size_value / 2.0, "Shiny" if is_shiny_pull else rarity)
-		var real := card_panel(cd, pos, size_value)
+		var real := _pack_shared_card(cd, pos, size_value + Vector2(0, 24), true, true)
 		real.pivot_offset = size_value / 2.0
 		real.scale.x = 0.0
 		parent.add_child(real)
@@ -7049,9 +7074,7 @@ func _animate_pack_reveal(pulled: Array, backs: Array, platinum_hit: bool) -> vo
 		# card weight instead of the flip stopping dead the instant it hits
 		# full width.
 		var flip_in := create_tween()
-		flip_in.tween_property(real, "scale:x", 1.0, 0.16).set_trans(Tween.TRANS_BACK).set_ease(Tween.EASE_OUT)
-		flip_in.tween_property(real, "scale", Vector2(1.05, 0.95), 0.07).set_trans(Tween.TRANS_QUAD).set_ease(Tween.EASE_OUT)
-		flip_in.tween_property(real, "scale", Vector2(1.0, 1.0), 0.09).set_trans(Tween.TRANS_QUAD).set_ease(Tween.EASE_IN)
+		flip_in.tween_property(real, "scale:x", 1.0, 0.22).set_trans(Tween.TRANS_QUAD).set_ease(Tween.EASE_OUT)
 		if rarity in ["Epic", "Legendary", "Platinum"] or is_shiny_pull:
 			await flip_in.finished
 			if not is_instance_valid(real):
@@ -7065,11 +7088,11 @@ func _spotlight_reveal(real: Panel, rarity: String) -> void:
 	# stage, a rarity-colored title banner announces the pull, and a sparkle
 	# burst fires, before the card settles back into its slot.
 	var origin_position := real.position
-	var origin_scale := real.scale
+	var origin_scale := Vector2.ONE
 	var origin_parent := real.get_parent()
 	var screen_center := Vector2(640.0, 300.0)
 	var target_scale: Vector2 = Vector2(1.55, 1.55) if rarity == "Platinum" else (Vector2(1.4, 1.4) if rarity == "Legendary" else (Vector2(1.32, 1.32) if rarity == "Shiny" else Vector2(1.22, 1.22)))
-	var target_position: Vector2 = screen_center - (real.size * target_scale) / 2.0
+	var target_position: Vector2 = screen_center - real.size / 2.0
 
 	var dimmer := ColorRect.new()
 	dimmer.color = Color(0.01, 0.01, 0.03, 0.0)
@@ -7214,12 +7237,54 @@ func card_int_value(cd: Dictionary, field: String) -> int:
 	# were data labels slapped on a photo instead of a real card stat.
 	return int(round(float(cd.get(field, 0))))
 
+func _pack_shared_card(cd: Dictionary, pos: Vector2, size_value: Vector2, previewable: bool = true, exact_face: bool = false) -> Panel:
+	var wrapper := Panel.new()
+	wrapper.position = pos
+	wrapper.size = size_value
+	wrapper.custom_minimum_size = size_value
+	wrapper.add_theme_stylebox_override("panel", StyleBoxEmpty.new())
+	wrapper.mouse_filter = Control.MOUSE_FILTER_IGNORE
+	var view := CardView.new()
+	view.display_mode = CardView.DisplayMode.PREVIEW
+	var display_data: Dictionary = cd.duplicate(true)
+	display_data["_ui_context"] = "pack_preview"
+	display_data["can_attack"] = false
+	if not display_data.has("display_text"):
+		display_data["display_text"] = str(cd.get("effect", cd.get("text", "")))
+	view.setup(display_data, -1)
+	var dup: Dictionary = cd.get("_dup_info", {})
+	var duplicate_pull: bool = previewable and bool(dup.get("is_duplicate", false))
+	var badge_height: float = 24.0 if previewable else 0.0
+	var factor: float = minf(size_value.x / view.size.x, (size_value.y - badge_height) / view.size.y)
+	view.scale = Vector2(size_value.x / view.size.x, (size_value.y - badge_height) / view.size.y) if exact_face else Vector2.ONE * factor
+	# Slot coordinates describe the top-left, not the scaled center.
+	view.pivot_offset = Vector2.ZERO
+	view.base_scale = view.scale
+	view.position = Vector2.ZERO if exact_face else Vector2((size_value.x - view.size.x * factor) * 0.5, (size_value.y - badge_height - view.size.y * factor) * 0.5)
+	view.base_position = view.position
+	view.mouse_filter = Control.MOUSE_FILTER_IGNORE
+	wrapper.add_child(view)
+	if duplicate_pull:
+		var badge := label("DUPLICATE +%d VIALS" % int(dup.get("vials", 0)), Vector2(0, size_value.y - 24), Vector2(size_value.x, 24), 10, wrapper)
+		badge.horizontal_alignment = HORIZONTAL_ALIGNMENT_CENTER
+		badge.add_theme_color_override("font_color", Color(0.88, 0.72, 1.0))
+		badge.mouse_filter = Control.MOUSE_FILTER_IGNORE
+	if previewable:
+		var hit := Button.new()
+		hit.flat = true
+		hit.position = Vector2.ZERO
+		hit.size = size_value
+		hit.mouse_default_cursor_shape = Control.CURSOR_POINTING_HAND
+		hit.pressed.connect(show_card_preview.bind(cd))
+		wrapper.add_child(hit)
+	return wrapper
+
 func card_panel(cd: Dictionary, pos: Vector2, size_value: Vector2, previewable := true) -> Panel:
 	var p := Panel.new()
 	p.position = pos
 	p.size = size_value
 	p.custom_minimum_size = size_value
-	p.clip_contents = false
+	p.clip_contents = true
 
 	var rarity := str(cd.get("rarity", "Bronze"))
 	var border := class_color(str(cd.get("class", "Neutral")))
@@ -7453,6 +7518,9 @@ func card_panel(cd: Dictionary, pos: Vector2, size_value: Vector2, previewable :
 		effect.horizontal_alignment = HORIZONTAL_ALIGNMENT_CENTER
 		effect.vertical_alignment = VERTICAL_ALIGNMENT_CENTER
 		effect.autowrap_mode = TextServer.AUTOWRAP_WORD_SMART
+		effect.clip_text = true
+		effect.max_lines_visible = 2
+		effect.text_overrun_behavior = TextServer.OVERRUN_TRIM_ELLIPSIS
 
 	# A duplicate pull (already owned at its copy limit, silently converted
 	# to Vials by add_card_to_collection) must never look identical to a
@@ -7525,10 +7593,6 @@ func show_card_preview(cd: Dictionary) -> void:
 	scrim.size = Vector2(1280, 720)
 	scrim.mouse_filter = Control.MOUSE_FILTER_STOP
 	scrim.z_index = 900
-	scrim.gui_input.connect(func(event):
-		if event is InputEventMouseButton and event.pressed:
-			scrim.queue_free()
-	)
 	root_layer.add_child(scrim)
 
 	var rarity := str(cd.get("rarity", "Bronze"))
@@ -7542,22 +7606,60 @@ func show_card_preview(cd: Dictionary) -> void:
 	elif rarity == "Platinum":
 		border = Color(0.75, 0.95, 1.0)
 
-	var big_card := card_panel(cd, Vector2(490, 40), Vector2(300, 460), false)
-	big_card.z_index = 901
-	scrim.add_child(big_card)
+	var modal := Panel.new()
+	modal.position = Vector2(110, 65)
+	modal.size = Vector2(1060, 590)
+	modal.mouse_filter = Control.MOUSE_FILTER_STOP
+	modal.clip_contents = true
+	var modal_style := StyleBoxFlat.new()
+	modal_style.bg_color = Color(0.035, 0.055, 0.10, 1.0)
+	modal_style.border_color = border
+	modal_style.set_border_width_all(3)
+	modal_style.set_corner_radius_all(16)
+	modal_style.shadow_color = Color(0, 0, 0, 0.7)
+	modal_style.shadow_size = 12
+	modal.add_theme_stylebox_override("panel", modal_style)
+	scrim.add_child(modal)
+	var big_card := _pack_shared_card(cd, Vector2(36, 60), Vector2(320, 420), false)
+	modal.add_child(big_card)
+	var heading := label(str(cd.get("name", "Card")), Vector2(400, 28), Vector2(620, 65), 28, modal)
+	heading.add_theme_color_override("font_color", GOLD_COLOR)
+	label("%d PP  •  %s  •  %s" % [card_int_value(cd, "cost"), rarity, str(cd.get("class", "Neutral"))], Vector2(400, 100), Vector2(620, 32), 18, modal)
+	label("FULL ABILITY", Vector2(400, 148), Vector2(620, 30), 17, modal).add_theme_color_override("font_color", GOLD_COLOR)
+	_add_effect_scroll(modal, cd, Vector2(400, 188), Vector2(620, 310), 21)
+	button("CLOSE", Vector2(830, 525), Vector2(190, 45), scrim.queue_free, modal)
 
-	# Parent directly to scrim instead of the label()/centered_label() default
-	# of root_layer — calling add_child() on a node that already has a parent
-	# is a no-op error in Godot, which was silently leaving this caption
-	# detached from the popup (and, depending on draw order, invisible).
-	var preview_type_str := "AMULET" if bool(cd.get("is_amulet", false)) else ("SPELL" if bool(cd.get("is_spell", false)) else "FOLLOWER")
-	var caption := label("%s  •  %s  •  %s" % [str(cd.get("class", "Neutral")).to_upper(), preview_type_str, rarity.to_upper()], Vector2(390, 520), Vector2(500, 30), 16, scrim)
-	caption.horizontal_alignment = HORIZONTAL_ALIGNMENT_CENTER
-	caption.add_theme_color_override("font_color", border)
-	caption.z_index = 901
-
-	var close_btn := button("CLOSE", Vector2(560, 570), Vector2(160, 48), scrim.queue_free, scrim)
-	close_btn.z_index = 901
+func _add_effect_scroll(parent: Control, cd: Dictionary, pos: Vector2, extent: Vector2, font_size: int) -> void:
+	var full_text: String = ""
+	var sources: Array = [cd]
+	for entry in cards:
+		if entry is Dictionary and str(entry.get("id", "")) == str(cd.get("id", "")):
+			sources.append(entry)
+			break
+	for source in sources:
+		for field in ["effect", "description", "display_text", "text"]:
+			var part: String = str(source.get(field, "")).strip_edges()
+			if not part.is_empty() and not full_text.contains(part):
+				full_text = part if part.contains(full_text) else full_text + "\n\n" + part
+	var scroll := ScrollContainer.new()
+	scroll.position = pos
+	scroll.size = extent - Vector2(0, 38)
+	scroll.horizontal_scroll_mode = ScrollContainer.SCROLL_MODE_DISABLED
+	scroll.vertical_scroll_mode = ScrollContainer.SCROLL_MODE_SHOW_ALWAYS
+	scroll.mouse_filter = Control.MOUSE_FILTER_STOP
+	parent.add_child(scroll)
+	var details := Label.new()
+	details.text = full_text if not full_text.is_empty() else "No additional effect."
+	details.vertical_alignment = VERTICAL_ALIGNMENT_TOP
+	details.size_flags_vertical = Control.SIZE_SHRINK_BEGIN
+	details.autowrap_mode = TextServer.AUTOWRAP_WORD_SMART
+	details.custom_minimum_size = Vector2(extent.x - 30, 0)
+	details.size_flags_horizontal = Control.SIZE_EXPAND_FILL
+	details.mouse_filter = Control.MOUSE_FILTER_IGNORE
+	details.add_theme_font_size_override("font_size", font_size)
+	scroll.add_child(details)
+	button("UP", pos + Vector2(0, extent.y - 34), Vector2(110, 32), func(): scroll.scroll_vertical -= 90, parent)
+	button("DOWN", pos + Vector2(120, extent.y - 34), Vector2(110, 32), func(): scroll.scroll_vertical += 90, parent)
 
 func _collection_set_class_filter(c: String) -> void:
 	collection_filter_class = c
@@ -8658,7 +8760,7 @@ func _show_db_card_preview(card_data: Dictionary) -> void:
 	eat.add_theme_stylebox_override("hover", esb)
 	pv.add_child(eat)
 
-	var cp2 := card_panel(card_data, Vector2(22, 22), Vector2(272, 370))
+	var cp2 := card_panel(card_data, Vector2(22, 22), Vector2(272, 370), false)
 	pv.add_child(cp2)
 
 	var ix := 312.0
@@ -8674,9 +8776,7 @@ func _show_db_card_preview(card_data: Dictionary) -> void:
 		sl2.add_theme_color_override("font_color", Color(0.88, 0.84, 0.62))
 		stat_y += 34.0
 
-	var eff := label(str(card_data.get("effect","No effect.")), Vector2(ix, stat_y), Vector2(376, 200), 14, pv)
-	eff.add_theme_color_override("font_color", Color(0.86, 0.86, 0.92))
-	eff.autowrap_mode = TextServer.AUTOWRAP_WORD_SMART
+	_add_effect_scroll(pv, card_data, Vector2(ix, stat_y), Vector2(376, 322.0 - stat_y), 16)
 
 	label("Owned: %d  -  In deck: %d / %d" % [owned, in_deck, allowed], Vector2(ix, 328), Vector2(376, 22), 13, pv).add_theme_color_override("font_color", Color(0.60, 0.75, 0.60))
 
@@ -9253,7 +9353,7 @@ func show_mobile_info() -> void:
 
 func _sleeve_catalog() -> Array:
 	return [
-		{"id":"hope_dawn",      "name":"Dawn's Promise",    "class":"Hope",      "rarity":"Standard", "cost":0,   "pullable":false, "desc":"The original Hope sleeve."},
+		{"id":"journeys_dawn", "name":"Journey’s Dawn", "class":"Universal", "rarity":"Standard", "cost":0, "pullable":false, "desc":"The original first-set sleeve."},
 		{"id":"courage_flame",  "name":"Flame Unbound",     "class":"Courage",   "rarity":"Standard", "cost":0,   "pullable":false, "desc":"The original Courage sleeve."},
 		{"id":"serenity_wave",  "name":"Still Waters",      "class":"Serenity",  "rarity":"Standard", "cost":0,   "pullable":false, "desc":"The original Serenity sleeve."},
 		{"id":"purpose_compass","name":"True North",        "class":"Purpose",   "rarity":"Standard", "cost":0,   "pullable":false, "desc":"The original Purpose sleeve."},
@@ -9262,12 +9362,12 @@ func _sleeve_catalog() -> Array:
 		{"id":"serenity_jade",  "name":"Jade Tranquil",     "class":"Serenity",  "rarity":"Rare",     "cost":750, "pullable":true,  "desc":"Nature's peace for Serenity leaders."},
 		{"id":"purpose_sovereign","name":"Sovereign Seal",  "class":"Purpose",   "rarity":"Rare",     "cost":750, "pullable":true,  "desc":"Ornate gold for Purpose leaders."},
 		{"id":"dawn_unity",     "name":"Unity of Dawn",     "class":"Universal", "rarity":"Legendary","cost":0,   "pullable":true,  "desc":"All four classes united. Pack-exclusive."},
-		{"id":"sponsor",        "name":"The Sponsor's Shadow","class":"Universal","rarity":"Legendary","cost":0,  "pullable":false, "desc":"Earned by defeating The Sponsor in Trials."},
+		{"id":"sponsor",        "name":"The Sponsor — Trials Champion","class":"Universal","rarity":"Legendary","cost":0,  "pullable":false, "desc":"Earned by defeating The Sponsor in Trials."},
 	]
 
 func sleeve_owned(sleeve_id: String) -> bool:
 	match sleeve_id:
-		"hope_dawn", "courage_flame", "serenity_wave", "purpose_compass":
+		"journeys_dawn", "hope_dawn", "courage_flame", "serenity_wave", "purpose_compass":
 			return true  # Default class sleeves are always free.
 		"sponsor":
 			return sponsor_sleeve_unlocked
@@ -9302,14 +9402,14 @@ func show_sleeves() -> void:
 	var catalog := _sleeve_catalog()
 	var cols := 5
 	var cell_w := 202.0
-	var cell_h := 258.0
+	var cell_h := 250.0
 	var pad_x := (1280.0 - cols * cell_w) * 0.5
-	var pad_y := 150.0
+	var pad_y := 145.0
 
 	for si in range(catalog.size()):
 		var slv: Dictionary = catalog[si]
 		var col := si % cols
-		var row := si / cols
+		var row := floori(float(si) / float(cols))
 		var cx := pad_x + col * cell_w
 		var cy := pad_y + row * cell_h
 
@@ -9329,20 +9429,30 @@ func show_sleeves() -> void:
 		cell.add_theme_stylebox_override("panel", cs)
 		root_layer.add_child(cell)
 
-		# Sleeve preview using CardView
-		var preview := CardView.new()
-		preview.setup({}, 0, false, true, slv["id"])
-		preview.scale = Vector2(0.52, 0.52)
-		preview.position = Vector2(((cell_w - 8) - 142.0 * 0.52) * 0.5, 8)
-		preview.mouse_filter = Control.MOUSE_FILTER_IGNORE
-		if not owned:
-			preview.modulate = Color(1, 1, 1, 0.38)
-		cell.add_child(preview)
+		# Use the same imported textures as the battlefield, including locked previews.
+		var sleeve_id: String = str(slv["id"])
+		var sleeve_path: String = "res://assets/cards/sleeves/%s.png" % sleeve_id
+		if ResourceLoader.exists(sleeve_path, "Texture2D"):
+			var artwork := TextureRect.new()
+			artwork.texture = load(sleeve_path) as Texture2D
+			artwork.expand_mode = TextureRect.EXPAND_IGNORE_SIZE
+			artwork.stretch_mode = TextureRect.STRETCH_KEEP_ASPECT_CENTERED
+			artwork.position = Vector2(47, 6)
+			artwork.size = Vector2(100, 128)
+			artwork.mouse_filter = Control.MOUSE_FILTER_IGNORE
+			cell.add_child(artwork)
+		else:
+			var preview := CardView.new()
+			preview.setup({}, 0, false, true, sleeve_id)
+			preview.scale = Vector2(0.66, 0.66)
+			preview.position = Vector2(50, 6)
+			preview.mouse_filter = Control.MOUSE_FILTER_IGNORE
+			cell.add_child(preview)
 
 		# Rarity badge
 		var rarity_lbl := Label.new()
 		rarity_lbl.text = slv.get("rarity", "Standard").to_upper()
-		rarity_lbl.position = Vector2(0, 108); rarity_lbl.size = Vector2(cell_w - 8, 18)
+		rarity_lbl.position = Vector2(0, 136); rarity_lbl.size = Vector2(cell_w - 8, 18)
 		rarity_lbl.horizontal_alignment = HORIZONTAL_ALIGNMENT_CENTER
 		rarity_lbl.add_theme_font_size_override("font_size", 11)
 		rarity_lbl.add_theme_color_override("font_color", rc)
@@ -9350,8 +9460,8 @@ func show_sleeves() -> void:
 
 		# Sleeve name
 		var name_lbl := Label.new()
-		name_lbl.text = slv["name"]
-		name_lbl.position = Vector2(4, 126); name_lbl.size = Vector2(cell_w - 16, 22)
+		name_lbl.text = "The Sponsor" if sleeve_id == "sponsor" else str(slv["name"])
+		name_lbl.position = Vector2(4, 154); name_lbl.size = Vector2(cell_w - 16, 22)
 		name_lbl.horizontal_alignment = HORIZONTAL_ALIGNMENT_CENTER
 		name_lbl.add_theme_font_size_override("font_size", 13)
 		name_lbl.add_theme_color_override("font_color", Color.WHITE if owned else Color(0.55, 0.55, 0.55))
@@ -9359,19 +9469,19 @@ func show_sleeves() -> void:
 
 		# Class label
 		var class_lbl := Label.new()
-		class_lbl.text = slv.get("class", "Universal")
-		class_lbl.position = Vector2(4, 146); class_lbl.size = Vector2(cell_w - 16, 18)
+		class_lbl.text = "Trials Champion" if sleeve_id == "sponsor" else str(slv.get("class", "Universal"))
+		class_lbl.position = Vector2(4, 174); class_lbl.size = Vector2(cell_w - 16, 18)
 		class_lbl.horizontal_alignment = HORIZONTAL_ALIGNMENT_CENTER
 		class_lbl.add_theme_font_size_override("font_size", 11)
 		class_lbl.add_theme_color_override("font_color", ac)
 		cell.add_child(class_lbl)
 
 		# Action button
-		var btn_y := 170.0
+		var btn_y := 198.0
 		var btn_h := 34.0
 		var btn_w := cell_w - 24.0
 		var btn_x := 8.0
-		if is_equipped:
+		if is_equipped and owned:
 			var eq_lbl := Label.new()
 			eq_lbl.text = "✓ EQUIPPED"
 			eq_lbl.position = Vector2(btn_x, btn_y); eq_lbl.size = Vector2(btn_w, btn_h)
@@ -9399,7 +9509,7 @@ func show_sleeves() -> void:
 				btn.modulate = Color(0.55, 0.55, 0.55)
 		else:
 			var locked_lbl := Label.new()
-			locked_lbl.text = "PACK ONLY" if slv.get("pullable", false) else "TRIAL REWARD"
+			locked_lbl.text = "DEFEAT THE SPONSOR" if sleeve_id == "sponsor" else ("PACK ONLY" if slv.get("pullable", false) else "TRIAL REWARD")
 			locked_lbl.position = Vector2(btn_x, btn_y); locked_lbl.size = Vector2(btn_w, btn_h)
 			locked_lbl.horizontal_alignment = HORIZONTAL_ALIGNMENT_CENTER
 			locked_lbl.vertical_alignment = VERTICAL_ALIGNMENT_CENTER
@@ -9410,12 +9520,7 @@ func show_sleeves() -> void:
 	button("BACK", Vector2(20, 670), Vector2(120, 38), show_store)
 
 func _default_sleeve_for_class() -> String:
-	match selected_class:
-		"Hope":     return "hope_dawn"
-		"Courage":  return "courage_flame"
-		"Serenity": return "serenity_wave"
-		"Purpose":  return "purpose_compass"
-	return ""
+	return "journeys_dawn"
 
 # ── First-login starter deck choice ──────────────────────────────────────────
 # Shown exactly once per account, immediately after the player's first login.

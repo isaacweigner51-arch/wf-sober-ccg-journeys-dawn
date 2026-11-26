@@ -118,10 +118,20 @@ func enable_card_interactions(can_reorder: bool = false, can_inspect: bool = tru
 	if is_instance_valid(inspect_button):
 		inspect_button.queue_free()
 		inspect_button = null
+	if tap_to_inspect and str(data.get("_ui_context", "")) in ["player_board", "enemy_board", "hand"]:
+		_add_inspect_button()
 
 func _add_inspect_button() -> void:
-	# Inspection is handled by tapping the card itself.
-	return
+	inspect_button = Button.new()
+	inspect_button.text = "i"
+	inspect_button.tooltip_text = "Inspect full card ability"
+	inspect_button.position = Vector2(custom_minimum_size.x - 29, 42)
+	inspect_button.size = Vector2(22, 22)
+	inspect_button.z_index = 210
+	inspect_button.focus_mode = Control.FOCUS_NONE
+	inspect_button.add_theme_font_size_override("font_size", 13)
+	inspect_button.pressed.connect(func(): inspect_requested.emit(data.duplicate(true)))
+	add_child(inspect_button)
 
 func set_inspect_controls_visible(_value: bool) -> void:
 	return
@@ -140,6 +150,12 @@ func _gui_input(event: InputEvent) -> void:
 	if is_mobile_device() and (event is InputEventMouseButton or event is InputEventMouseMotion):
 		return
 	var context := str(data.get("_ui_context", ""))
+	if event is InputEventMouseButton and event.button_index == MOUSE_BUTTON_RIGHT:
+		if event.pressed and context in ["player_board", "enemy_board"]:
+			inspect_requested.emit(data.duplicate(true))
+			accept_event()
+		return
+
 	if event is InputEventMouseButton and event.button_index == MOUSE_BUTTON_LEFT:
 		if event.pressed:
 			_gesture_press(context)
@@ -272,7 +288,7 @@ func _add_keyword_badges(frame: Control) -> void:
 	var use_compact := compact or _bf_badge
 	var badge_row := HBoxContainer.new()
 	# BATTLEFIELD: small icon badges sit below the stat row (y≈164)
-	badge_row.position = Vector2(8, 162 if _bf_badge else (88 if not compact else 67))
+	badge_row.position = Vector2(8, 166 if _bf_badge else (88 if not compact else 67))
 	badge_row.size = Vector2(custom_minimum_size.x - 16, 22 if use_compact else 24)
 	badge_row.alignment = BoxContainer.ALIGNMENT_CENTER
 	badge_row.add_theme_constant_override("separation", 3)
@@ -299,18 +315,36 @@ func _add_keyword_badges(frame: Control) -> void:
 		style.set_border_width_all(1)
 		style.set_corner_radius_all(8)
 		badge.add_theme_stylebox_override("normal", style)
-		badge.mouse_filter = Control.MOUSE_FILTER_PASS
+		badge.mouse_filter = Control.MOUSE_FILTER_IGNORE
 		badge_row.add_child(badge)
 
 func _build() -> void:
 	var frame := Panel.new()
 	frame.set_anchors_and_offsets_preset(Control.PRESET_FULL_RECT)
 	frame.mouse_filter = Control.MOUSE_FILTER_IGNORE
-	frame.add_theme_stylebox_override("panel", StyleBoxEmpty.new() if str(data.get("_ui_context", "")) in ["player_board", "enemy_board"] else _frame_style())
+	frame.add_theme_stylebox_override("panel", _frame_style())
 	add_child(frame)
+	if hidden_card:
+		var key: String = sleeve_class.to_lower()
+		var path: String = "res://assets/cards/sleeves/journeys_dawn.png"
+		if key == "sponsor":
+			path = "res://assets/cards/sleeves/sponsor.png"
+		var texture: Texture2D
+		if key in ["", "journeys_dawn", "hope", "courage", "serenity", "purpose", "sponsor"] and ResourceLoader.exists(path, "Texture2D"):
+			texture = load(path) as Texture2D
+		if texture == null:
+			texture = _svg_texture(_class_card_back_svg(sleeve_class))
+		var back := TextureRect.new()
+		back.texture = texture
+		back.expand_mode = TextureRect.EXPAND_IGNORE_SIZE
+		back.stretch_mode = TextureRect.STRETCH_SCALE
+		back.mouse_filter = Control.MOUSE_FILTER_IGNORE
+		back.set_anchors_and_offsets_preset(Control.PRESET_FULL_RECT)
+		frame.add_child(back)
+		return
 
 	ready_glow = ColorRect.new()
-	ready_glow.color = Color(0.35, 0.95, 0.75, 0.18)
+	ready_glow.color = Color(0.35, 0.95, 0.75, 0.08)
 	ready_glow.set_anchors_and_offsets_preset(Control.PRESET_FULL_RECT)
 	ready_glow.mouse_filter = Control.MOUSE_FILTER_IGNORE
 	ready_glow.visible = bool(data.get("can_attack", false))
@@ -329,9 +363,9 @@ func _build() -> void:
 	# All other contexts: original compact rect with room for ability text below.
 	var art_x: float = 6.0 if _bf else 8.0
 	var art_w: float = 130.0 if _bf else (custom_minimum_size.x - 16.0)
-	var art_h: float = 130.0 if _bf else (82.0 if not compact else 64.0)
+	var art_h: float = 104.0 if _bf else (82.0 if not compact else 64.0)
 	art_clip = Panel.new()
-	art_clip.position = Vector2(art_x, 2.0 if _bf else art_top)
+	art_clip.position = Vector2(art_x, 8.0 if _bf else art_top)
 	art_clip.size = Vector2(art_w, art_h)
 	art_clip.clip_contents = true
 	art_clip.mouse_filter = Control.MOUSE_FILTER_IGNORE
@@ -345,9 +379,7 @@ func _build() -> void:
 	art_rect.position = Vector2.ZERO
 	art_rect.size = art_clip.size
 	art_rect.expand_mode = TextureRect.EXPAND_IGNORE_SIZE
-	art_rect.stretch_mode = TextureRect.STRETCH_KEEP_ASPECT_CENTERED if _bf else TextureRect.STRETCH_KEEP_ASPECT_COVERED
-	if _bf:
-		var battle_shader := Shader.new()
+	art_rect.stretch_mode = TextureRect.STRETCH_KEEP_ASPECT_COVERED
 	art_rect.mouse_filter = Control.MOUSE_FILTER_IGNORE
 	if hidden_card:
 		if sleeve_class != "":
@@ -359,9 +391,10 @@ func _build() -> void:
 	art_clip.add_child(art_rect)
 	art_home = Vector2.ZERO
 
-	_add_keyword_badges(frame)
+	if _bf:
+		_add_keyword_badges(frame)
 
-	if bool(data.get("evolved", false)) and not hidden_card:
+	if bool(data.get("evolved", false)) and not hidden_card and _bf:
 		var evolved_label := Label.new()
 		evolved_label.text = "EVOLVED"
 		evolved_label.position = Vector2(18, 4)
@@ -376,72 +409,38 @@ func _build() -> void:
 		frame.add_child(evolved_label)
 
 	living_glow = Panel.new()
-	if _bf and not hidden_card:
-		# In portrait mode the rarity glow wraps the circle, not the outer frame
-		living_glow.position = art_clip.position
-		living_glow.size     = art_clip.size
-		var lg_st := _living_glow_style()
-		lg_st.set_corner_radius_all(62)
-		living_glow.add_theme_stylebox_override("panel", lg_st)
-	else:
-		living_glow.set_anchors_and_offsets_preset(Control.PRESET_FULL_RECT)
-		living_glow.add_theme_stylebox_override("panel", _living_glow_style())
+	# Outline only: a transparent StyleBox shadow can still paint the face.
+	living_glow.set_anchors_and_offsets_preset(Control.PRESET_FULL_RECT)
+	var edge_style := _living_glow_style()
+	living_glow.add_theme_stylebox_override("panel", edge_style)
 	living_glow.mouse_filter = Control.MOUSE_FILTER_IGNORE
 	frame.add_child(living_glow)
 
-	shine_strip = ColorRect.new()
-	shine_strip.position = Vector2(-custom_minimum_size.x, 0)
-	shine_strip.size = Vector2(34, custom_minimum_size.y)
-	shine_strip.color = Color(0.92, 0.98, 1.0, 0.0)
-	shine_strip.rotation = -0.20
-	shine_strip.mouse_filter = Control.MOUSE_FILTER_IGNORE
-	shine_strip.visible = str(data.get("rarity", "Bronze")) in ["Legendary", "Platinum"] or bool(data.get("evolved", false))
-	frame.add_child(shine_strip)
-
-	foil_glow = ColorRect.new()
-	foil_glow.position = art_clip.position
-	foil_glow.size = art_clip.size
-	foil_glow.mouse_filter = Control.MOUSE_FILTER_IGNORE
-	foil_glow.color = Color(0.75, 0.95, 1.0, 0.0)
-	foil_glow.visible = str(data.get("rarity", "Bronze")) == "Platinum" or bool(data.get("evolved", false))
-	frame.add_child(foil_glow)
-
-	# Shiny: rainbow foil overlay + 10 sparkle dots for the holographic effect.
-	# Visibility is driven entirely by is_shiny in the card data dict, so any
-	# CardView receiving a shiny card renders correctly without extra wiring.
-	var _is_shiny: bool = bool(data.get("is_shiny", false))
-	shiny_rainbow = ColorRect.new()
-	shiny_rainbow.set_anchors_and_offsets_preset(Control.PRESET_FULL_RECT)
-	shiny_rainbow.mouse_filter = Control.MOUSE_FILTER_IGNORE
-	shiny_rainbow.color = Color(0.8, 0.4, 1.0, 0.0)
-	shiny_rainbow.visible = _is_shiny
-	frame.add_child(shiny_rainbow)
-	for _si in 10:
-		var _sp := ColorRect.new()
-		_sp.size = Vector2(5, 5)
-		_sp.color = Color(1.0, 1.0, 0.9, 0.0)
-		_sp.mouse_filter = Control.MOUSE_FILTER_IGNORE
-		_sp.visible = _is_shiny
-		frame.add_child(_sp)
-		shiny_sparks.append(_sp)
-		_spark_timers.append(randf_range(0.0, 2.8))
+	# No full-face foil, shine or rainbow layers. Metallic trim remains intact.
 
 	name_label = Label.new()
-	name_label.position = Vector2(8, 4)
-	name_label.size = Vector2(custom_minimum_size.x - 16, 24)
+	name_label.position = Vector2(33 if not hidden_card and not _bf else 8, 5)
+	name_label.size = Vector2(custom_minimum_size.x - (41 if not hidden_card and not _bf else 16), 19)
 	name_label.text = (sleeve_class.to_upper() if sleeve_class != "" else "WALKING FREE") if hidden_card else str(data.get("name", "Card"))
 	name_label.horizontal_alignment = HORIZONTAL_ALIGNMENT_CENTER
-	name_label.add_theme_font_size_override("font_size", card_font(13 if not compact else 11))
+	name_label.add_theme_font_size_override("font_size", card_font(11 if not compact else 10))
 	name_label.add_theme_color_override("font_color", Color(0.97, 0.95, 0.86))
+	name_label.add_theme_color_override("font_outline_color", Color(0.03, 0.04, 0.07))
+	name_label.add_theme_constant_override("outline_size", 2)
 	name_label.mouse_filter = Control.MOUSE_FILTER_IGNORE
 	name_label.text_overrun_behavior = TextServer.OVERRUN_TRIM_ELLIPSIS
-	name_label.visible = not _bf   # hidden in portrait mode — no room at small scale
+	name_label.visible = true
+	if _bf:
+		name_label.position = Vector2(8, 114)
+		name_label.size = Vector2(custom_minimum_size.x - 16, 20)
+		name_label.add_theme_font_size_override("font_size", card_font(13))
 	frame.add_child(name_label)
 
 	if not hidden_card:
 		var rarity_label := Label.new()
-		rarity_label.position = Vector2(custom_minimum_size.x - 55, 25 if not compact else 20)
-		rarity_label.size = Vector2(50, 15)
+		rarity_label.position = Vector2(custom_minimum_size.x - 92, 25 if not compact else 20)
+		rarity_label.size = Vector2(84, 15)
+		rarity_label.visible = not _bf
 		rarity_label.text = "EVOLVED" if bool(data.get("evolved", false)) else str(data.get("rarity", "Bronze")).to_upper()
 		rarity_label.horizontal_alignment = HORIZONTAL_ALIGNMENT_RIGHT
 		rarity_label.add_theme_font_size_override("font_size", card_font(7 if not compact else 6))
@@ -457,17 +456,18 @@ func _build() -> void:
 		set_badge.add_theme_font_size_override("font_size", card_font(8 if not compact else 7))
 		set_badge.add_theme_color_override("font_color", Color(1.0, 0.82, 0.36))
 		set_badge.mouse_filter = Control.MOUSE_FILTER_IGNORE
+		set_badge.visible = not _bf
 		frame.add_child(set_badge)
 
-	if not _bf:
+	if not _bf and not hidden_card:
 		cost_label = _stat_orb(CardView.fmt_int(data.get("cost", 0)), Color(0.18, 0.58, 0.96))
-		cost_label.position = Vector2(-10, -11)
+		cost_label.position = Vector2(7, 5)
 		frame.add_child(cost_label)
 
 	if not hidden_card:
 		if _bf and not bool(data.get("is_amulet", false)):
 			# ── Battlefield portrait: circle art, stat badges below ───────────
-			var stat_y := art_clip.position.y + art_clip.size.y + 4.0
+			var stat_y := 136.0
 
 			# Attack badge — bottom left
 			var atk_bg := StyleBoxFlat.new()
@@ -523,32 +523,55 @@ func _build() -> void:
 			frame.add_child(stats_label)
 
 			if not bool(data.get("is_amulet", false)):
-				var sword := Label.new()
-				sword.text = "⚔"
-				sword.position = Vector2(17, custom_minimum_size.y - 35)
-				sword.add_theme_font_size_override("font_size", card_font(18))
-				sword.mouse_filter = Control.MOUSE_FILTER_IGNORE
-				frame.add_child(sword)
-
-				var heart := Label.new()
-				heart.text = "♥"
-				heart.position = Vector2(custom_minimum_size.x - 39, custom_minimum_size.y - 35)
-				heart.add_theme_font_size_override("font_size", card_font(18))
-				heart.add_theme_color_override("font_color", Color(1.0, 0.35, 0.38))
-				heart.mouse_filter = Control.MOUSE_FILTER_IGNORE
-				frame.add_child(heart)
+				stats_label.text = "⚔ " + CardView.fmt_int(data.get("attack", 0))
+				stats_label.position = Vector2(9, custom_minimum_size.y - 32)
+				stats_label.size = Vector2(55, 22)
+				stats_label.add_theme_font_size_override("font_size", card_font(14))
+				var attack_style := StyleBoxFlat.new()
+				attack_style.bg_color = Color("392818")
+				attack_style.border_color = Color("d9ad62")
+				attack_style.set_border_width_all(1)
+				attack_style.set_corner_radius_all(5)
+				stats_label.add_theme_stylebox_override("normal", attack_style)
+				var hp := Label.new()
+				hp.text = "♥ " + CardView.fmt_int(data.get("health", 0))
+				hp.position = Vector2(custom_minimum_size.x - 64, custom_minimum_size.y - 32)
+				hp.size = Vector2(55, 22)
+				hp.horizontal_alignment = HORIZONTAL_ALIGNMENT_CENTER
+				hp.add_theme_font_size_override("font_size", card_font(14))
+				var hp_style := attack_style.duplicate() as StyleBoxFlat
+				hp_style.bg_color = Color("421e2a")
+				hp_style.border_color = Color("e49ba6")
+				hp.add_theme_stylebox_override("normal", hp_style)
+				hp.mouse_filter = Control.MOUSE_FILTER_IGNORE
+				frame.add_child(hp)
 
 			ability_label = Label.new()
 			ability_label.position = Vector2(9, 112 if not compact else 88)
-			ability_label.size = Vector2(custom_minimum_size.x - 18, 39 if not compact else 30)
+			ability_label.size = Vector2(custom_minimum_size.x - 18, 37 if not compact else 23)
 			ability_label.text = str(data.get("display_text", data.get("text", "")))
 			ability_label.horizontal_alignment = HORIZONTAL_ALIGNMENT_CENTER
 			ability_label.vertical_alignment = VERTICAL_ALIGNMENT_CENTER
 			ability_label.autowrap_mode = TextServer.AUTOWRAP_WORD_SMART
-			ability_label.add_theme_font_size_override("font_size", card_font(10 if not compact else 9))
+			ability_label.clip_text = true
+			ability_label.max_lines_visible = 3 if not compact else 2
+			ability_label.text_overrun_behavior = TextServer.OVERRUN_TRIM_ELLIPSIS
+			ability_label.clip_contents = true
+			ability_label.add_theme_font_size_override("font_size", card_font(9 if not compact else 8))
 			ability_label.add_theme_color_override("font_color", Color(0.88, 0.88, 0.84))
 			ability_label.mouse_filter = Control.MOUSE_FILTER_IGNORE
-			frame.add_child(ability_label)
+			if not _bf:
+				var ability_clip := Control.new()
+				ability_clip.position = ability_label.position
+				ability_clip.size = ability_label.size
+				ability_clip.clip_contents = true
+				ability_clip.mouse_filter = Control.MOUSE_FILTER_IGNORE
+				frame.add_child(ability_clip)
+				ability_label.position = Vector2.ZERO
+				ability_clip.add_child(ability_label)
+			else:
+				ability_label.free()
+				ability_label = null
 
 		if bool(data.get("is_sponsor", false)) or bool(data.get("is_sponsee", false)):
 			var bond_badge := Label.new()
@@ -564,6 +587,13 @@ func _build() -> void:
 			bond_badge.add_theme_constant_override("shadow_offset_y", 2)
 			bond_badge.mouse_filter = Control.MOUSE_FILTER_IGNORE
 			frame.add_child(bond_badge)
+	if not hidden_card:
+		var premium_trim := TextureRect.new()
+		premium_trim.texture = _premium_frame_texture()
+		premium_trim.expand_mode = TextureRect.EXPAND_IGNORE_SIZE
+		premium_trim.size = custom_minimum_size
+		premium_trim.mouse_filter = Control.MOUSE_FILTER_IGNORE
+		frame.add_child(premium_trim)
 	_init_rarity_vfx(frame)
 
 func set_selected(value: bool) -> void:
@@ -589,7 +619,7 @@ func _rarity_tier_val() -> int:
 		"Gold":      _rarity_tier_cache = 2
 		"Epic":      _rarity_tier_cache = 3
 		"Legendary": _rarity_tier_cache = 4
-		"Platinum":  _rarity_tier_cache = 5
+		"Platinum", "Signature Platinum":  _rarity_tier_cache = 5
 		_:           _rarity_tier_cache = 0
 	# Evolved cards punch up to at least Epic tier visually
 	if bool(data.get("evolved", false)):
@@ -598,19 +628,9 @@ func _rarity_tier_val() -> int:
 
 ## Spawn orbiting energy orbs for Legendary / Platinum cards.
 ## Called at end of _build() so `frame` is available.
-func _init_rarity_vfx(frame: Control) -> void:
-	var tier := _rarity_tier_val()
-	if tier < 4 or hidden_card or graphics_quality == 0 or display_mode == DisplayMode.PREVIEW:
-		return
-	var orb_count := 4 if tier >= 5 else 3
-	for _i in range(orb_count):
-		var orb := ColorRect.new()
-		orb.size = Vector2(9, 9) if tier >= 5 else Vector2(7, 7)
-		orb.color = Color(1.0, 0.82, 0.28, 0.0)  # invisible until _process updates
-		orb.mouse_filter = Control.MOUSE_FILTER_IGNORE
-		orb.z_index = 96
-		frame.add_child(orb)
-		_orb_nodes.append(orb)
+func _init_rarity_vfx(_frame: Control) -> void:
+	# Persistent rarity effects are confined to the metallic outline.
+	pass
 
 ## ── Attack feel animation ──────────────────────────────────────────────────────
 ## All three methods are fire-and-forget (no await).
@@ -840,22 +860,6 @@ func _process(delta: float) -> void:
 	shimmer_time += delta
 	_aura_time += delta
 	var life_wave: float = (sin(shimmer_time * 1.8 + idle_phase) + 1.0) * 0.5
-	if foil_glow != null and foil_glow.visible:
-		var pulse: float = (sin(shimmer_time * 3.2) + 1.0) * 0.5
-		foil_glow.color = Color(0.62 + pulse * 0.25, 0.86 + pulse * 0.10, 1.0, 0.08 + pulse * 0.12)
-	if shiny_rainbow != null and shiny_rainbow.visible:
-		shiny_rainbow.color = Color.from_hsv(fmod(shimmer_time * 0.18, 1.0), 0.60, 1.0, 0.20)
-		for _si in shiny_sparks.size():
-			var _old_t: float = _spark_timers[_si]
-			_spark_timers[_si] = fmod(_old_t + delta, 2.8)
-			var _phase: float = _spark_timers[_si]
-			var _sp: ColorRect = shiny_sparks[_si]
-			if _old_t > _phase:
-				_sp.position = Vector2(randf_range(2.0, custom_minimum_size.x - 8.0), randf_range(2.0, custom_minimum_size.y - 8.0))
-			var _bright := 0.0
-			if _phase < 0.30: _bright = _phase / 0.30
-			elif _phase < 0.60: _bright = 1.0 - (_phase - 0.30) / 0.30
-			_sp.color = Color.from_hsv(fmod(shimmer_time * 0.4 + float(_si) * 0.1, 1.0), 0.4, 1.0, _bright * 0.92)
 	var tier := _rarity_tier_val()
 	if living_glow != null:
 		var base_alpha := 0.42 + life_wave * 0.35
@@ -878,10 +882,6 @@ func _process(delta: float) -> void:
 			var mouse_ratio := get_local_mouse_position() / Vector2(maxf(size.x, 1.0), maxf(size.y, 1.0)) - Vector2(0.5, 0.5)
 			drift += mouse_ratio * 5.0
 		art_rect.position = art_home + drift + Vector2(0.0, float_y)
-	if shine_strip != null and shine_strip.visible:
-		var cycle := fmod(shimmer_time + idle_phase, 3.8)
-		shine_strip.position.x = lerpf(-55.0, custom_minimum_size.x + 30.0, cycle / 3.8)
-		shine_strip.color = Color(0.92, 0.98, 1.0, 0.16 if cycle > 0.35 and cycle < 3.2 else 0.0)
 	# PREVIEW mode: no scale/rotation animation — card size is fixed by the slot.
 	if display_mode == DisplayMode.BATTLEFIELD:
 		if not _idle_paused and str(data.get("_ui_context", "")) != "hand":
@@ -940,20 +940,54 @@ func _living_glow_style() -> StyleBoxFlat:
 	style.border_color = glow
 	var border_w := 6 if rarity == "Platinum" else (5 if rarity == "Legendary" else (4 if rarity in ["Epic", "Gold"] else 3))
 	if bool(data.get("evolved", false)): border_w = maxi(border_w, 4)
-	style.set_border_width_all(border_w)
+	style.set_border_width_all(mini(border_w, 2))
 	style.set_corner_radius_all(9)
-	style.shadow_color = glow
-	style.shadow_size = 24 if rarity == "Platinum" else (18 if rarity == "Legendary" else (12 if rarity == "Epic" else (9 if bool(data.get("evolved", false)) else 7)))
+	style.draw_center = false
+	style.shadow_color = Color.TRANSPARENT
+	style.shadow_size = 0
 	return style
 
+static var _premium_frame_cache: Dictionary = {}
+
+func _premium_frame_texture() -> Texture2D:
+	var tier: int = _rarity_tier_val()
+	var key: String = str(tier) + ("_compact" if compact else "_full")
+	if _premium_frame_cache.has(key):
+		return _premium_frame_cache[key]
+	var palettes: Array = [
+		["#58321e", "#c58b59", "#f0c49a"],
+		["#354252", "#aebdce", "#f4f8ff"],
+		["#725017", "#e8b746", "#fff0a5"],
+		["#39205e", "#a66bea", "#ead1ff"],
+		["#682b13", "#f7a13a", "#fff1b4"],
+		["#31546a", "#cceaf5", "#ffffff"]
+	]
+	var colors: Array = palettes[tier]
+	var w: int = int(custom_minimum_size.x)
+	var h: int = int(custom_minimum_size.y)
+	var svg: String = '<svg xmlns="http://www.w3.org/2000/svg" width="%d" height="%d" viewBox="0 0 %d %d">' % [w, h, w, h]
+	svg += '<defs><linearGradient id="metal" x1="0" y1="0" x2="1" y2="1"><stop stop-color="%s"/><stop offset=".24" stop-color="%s"/><stop offset=".43" stop-color="%s"/><stop offset=".62" stop-color="%s"/><stop offset="1" stop-color="%s"/></linearGradient></defs>' % [colors[0], colors[2], colors[1], colors[0], colors[2]]
+	svg += '<rect x="2.5" y="2.5" width="%d" height="%d" rx="8" fill="none" stroke="url(#metal)" stroke-width="4"/>' % [w-5,h-5]
+	svg += '<rect x="6" y="6" width="%d" height="%d" rx="5" fill="none" stroke="%s" stroke-width=".7"/>' % [w-12,h-12,colors[1]]
+	for corner in range(4):
+		var x: int = 4 if corner % 2 == 0 else w-4
+		var y: int = 4 if corner < 2 else h-4
+		var sx: int = 1 if corner % 2 == 0 else -1
+		var sy: int = 1 if corner < 2 else -1
+		svg += '<g transform="translate(%d %d) scale(%d %d)">' % [x,y,sx,sy]
+		svg += '<path d="M0 17 V5 L5 0 H17 L12 4 H6 L4 6 V12 Z" fill="url(#metal)" stroke="%s" stroke-width=".5"/>' % colors[2]
+		if tier >= 3:
+			svg += '<path d="M1 22 L5 17 L5 22 L1 27 Z M22 1 L17 5 H22 L27 1 Z" fill="%s"/>' % colors[1]
+		svg += '</g>'
+	for i in range(tier + 1):
+		var dx: float = float(w) * 0.5 + (float(i) - float(tier) * 0.5) * 6.0
+		svg += '<path d="M%f %d l2 2 -2 2 -2 -2 Z" fill="%s"/>' % [dx,h-8,colors[2]]
+	svg += '</svg>'
+	var texture: Texture2D = _svg_texture(svg)
+	_premium_frame_cache[key] = texture
+	return texture
+
 func _frame_style() -> StyleBoxFlat:
-	# Board portrait mode — the circle carries all visual identity.
-	# Return a fully transparent frame so no rectangle shows behind the circle.
-	var _ctx: String = str(data.get("_ui_context", ""))
-	if (_ctx == "player_board" or _ctx == "enemy_board") and not hidden_card:
-		var bf := StyleBoxFlat.new()
-		bf.bg_color = Color(0, 0, 0, 0)
-		return bf
 	var style := StyleBoxFlat.new()
 	var faction := str(data.get("faction", "Fellowship"))
 	var base := Color(0.15, 0.18, 0.24)
@@ -962,10 +996,12 @@ func _frame_style() -> StyleBoxFlat:
 	elif faction == "Purpose": base = Color(0.29, 0.20, 0.08)
 	elif faction == "Hope": base = Color(0.20, 0.13, 0.31)
 	elif faction == "Universal": base = Color(0.16, 0.20, 0.24)
-	style.bg_color = base
+	style.bg_color = base if hidden_card else Color(0.045, 0.06, 0.085)
 	var rarity := str(data.get("rarity", "Bronze"))
 	var rarity_color := Color(0.72, 0.42, 0.20)
 	if rarity == "Silver": rarity_color = Color(0.76, 0.82, 0.88)
+	elif rarity == "Gold": rarity_color = Color(0.91, 0.72, 0.27)
+	elif rarity == "Epic": rarity_color = Color(0.65, 0.42, 0.92)
 	elif rarity == "Legendary": rarity_color = Color(0.96, 0.70, 0.20)
 	elif rarity == "Platinum": rarity_color = Color(0.72, 0.92, 1.0)
 	if bool(data.get("evolved", false)):
@@ -981,18 +1017,19 @@ func _frame_style() -> StyleBoxFlat:
 
 func _stat_orb(value: String, color: Color) -> Label:
 	var label := Label.new()
-	label.custom_minimum_size = Vector2(46, 46)
-	label.size = Vector2(46, 46)
+	label.custom_minimum_size = Vector2(24, 24)
+	label.size = Vector2(24, 24)
 	label.text = value
+	label.mouse_filter = Control.MOUSE_FILTER_IGNORE
 	label.horizontal_alignment = HORIZONTAL_ALIGNMENT_CENTER
 	label.vertical_alignment = VERTICAL_ALIGNMENT_CENTER
-	label.add_theme_font_size_override("font_size", card_font(27))
+	label.add_theme_font_size_override("font_size", card_font(15))
 	label.add_theme_color_override("font_color", Color.WHITE)
 	var style := StyleBoxFlat.new()
-	style.bg_color = color
+	style.bg_color = color.darkened(0.48)
 	style.border_color = Color(0.85, 0.92, 1.0)
 	style.set_border_width_all(2)
-	style.set_corner_radius_all(23)
+	style.set_corner_radius_all(12)
 	label.add_theme_stylebox_override("normal", style)
 	return label
 
