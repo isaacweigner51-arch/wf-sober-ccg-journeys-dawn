@@ -317,7 +317,7 @@ func _ready() -> void:
 
 func load_battle_setup() -> void:
 	var cfg := ConfigFile.new()
-	if cfg.load("user://battle_setup.cfg") == OK:
+	if cfg.load(NetworkManager.scoped_state_path("battle_setup")) == OK:
 		battle_setup_loaded = true
 		var mode := str(cfg.get_value("battle", "mode", "ai"))
 		hotseat_mode = mode == "hotseat"
@@ -409,7 +409,7 @@ func load_battle_setup() -> void:
 		online_mode = false
 	# Read the player's equipped sleeve from the save profile.
 	var _scfg := ConfigFile.new()
-	if _scfg.load("user://journeys_dawn_profile.cfg") == OK:
+	if _scfg.load(NetworkManager.profile_path()) == OK:
 		player_sleeve_id = str(_scfg.get_value("cosmetics", "equipped_sleeve", ""))
 		if player_sleeve_id == "sponsor" and not bool(_scfg.get_value("trials", "sponsor_sleeve_unlocked", false)):
 			player_sleeve_id = ""
@@ -489,7 +489,7 @@ func build_class_cards(faction_name: String) -> Array:
 			card("Fight Through It",3,3,3,faction_name,"Silver","buff_all_attack",1,"On Play: Give your other followers +1 Attack this turn.","flame"),
 			card("Chainbreaker",4,5,3,faction_name,"Silver","rush",0,"Rush.","flame"),
 			card("Never Quit",4,4,4,faction_name,"Silver","survive_buff",1,"After surviving combat, gain +1/+1.","shield"),
-			card("Face It Head-On",2,0,0,faction_name,"Gold","standing_ground",1,"Amulet — stays on the board and has no Attack or Defense. It cannot be attacked or damaged, and can only be removed by effects that specifically target an Amulet. Whenever you attack the enemy leader directly, gain Progress. At 3 Progress, allies gain permanent +1 Attack; at 6 transform into Unbreakable Resolve.","flame"),
+			card("Courage Unbroken",2,0,0,faction_name,"Gold","standing_ground",1,"Amulet — stays on the board and has no Attack or Defense. It cannot be attacked or damaged, and can only be removed by effects that specifically target an Amulet. Whenever you attack the enemy leader directly, gain Progress. At 3 Progress, allies gain permanent +1 Attack; at 6 transform into Unbreakable Resolve.","flame","JD-211"),
 			card("Face Your Fear",5,5,4,faction_name,"Gold","damage_unit",5,"On Play: Deal 5 to the strongest enemy follower.","flame"),
 			card("Rallying Flame",5,4,5,faction_name,"Gold","buff_all",1,"On Play: Give all other allies +1/+1.","flame"),
 			card("Heart of the Charge",6,6,5,faction_name,"Gold","charge",0,"Charge.","flame"),
@@ -539,8 +539,8 @@ func build_class_cards(faction_name: String) -> Array:
 		card("New Beginning",7,5,8,"Hope","Legendary","board_clear_enemy_heal_draw",4,"On Play: Send all enemy followers to their Relapse Zone, restore 4 defense, then draw 2 cards.","star"),
 		card("Clean Slate",7,0,0,"Hope","Epic","second_chance",0,"Spell: Transform the 3 enemy followers with the highest Attack into Newcomers (1/1). Restore 3 defense.","hands"),
 		card("Healing Grace",5,4,6,"Hope","Epic","heal_draw",4,"On Play: Restore 4 defense and draw a card.","star","jd-135"),
-		card("Beacon of Hope",8,5,7,"Hope","Platinum","hope_platinum",0,"SIGNATURE PLATINUM — Evolve for free. Summon two Inspired Volunteers (2/3). Each Volunteer gains +1/+1 whenever your leader is healed.","star",),
-		card("Lyra, Voice of Dawn",4,3,5,"Hope","Legendary","dawn_sequence",0,"On Play: Give your leader the Dawn Sequence (non-stackable, lasts the match). 1st restore: +1/+1 to all allies. 2nd restore: 1 damage to all enemy followers. 3rd restore: summon a Newcomer with +2/+2 and Ward.","star","jd-210")]
+		card("Beacon of Hope",8,5,7,"Hope","Legendary","hope_platinum",0,"On Play: Summon two Inspired Volunteers (2/3). Each gains +1/+1 whenever your leader is healed.","star","JD-015"),
+		card("Lyra, Voice of Dawn",4,4,5,"Hope","Platinum","dawn_sequence",0,"On Play: Give your leader the Dawn Sequence (non-stackable, lasts the match). 1st restore: +1/+1 to all allies. 2nd restore: 1 damage to all enemy followers. 3rd restore: summon a Newcomer with +2/+2 and Ward. If played on your sixth turn or later, evolve for free.","star","jd-210")]
 
 func build_universal_cards() -> Array:
 	return [
@@ -707,7 +707,11 @@ func build_deck_for_mode(faction_name: String, deck_mode: String) -> Array:
 		if trial_tier >= 4:
 			return build_sponsor_trial_deck()
 		return build_trial_deck(faction_name, trial_tier)
+	if deck_mode in ["meta", "final_boss"] and not AccessManager.role_at_least(AccessManager.ROLE_OWNER):
+		return build_class_deck(faction_name)
 	match deck_mode:
+		"prebuilt":
+			return _wf_balanced_starter(faction_name)
 		"meta":
 			return build_developer_meta_deck(faction_name)
 		"final_boss":
@@ -728,6 +732,10 @@ func _build_deck_from_id_list(ids: Array) -> Array:
 	for raw_id in ids:
 		var id := str(raw_id)
 		var found := false
+		var starter_card := _wf_starter_card(id)
+		if not starter_card.is_empty():
+			result.append(starter_card)
+			continue
 		for pool_fn in [build_class_cards.bind("Hope"), build_class_cards.bind("Courage"),
 						build_class_cards.bind("Serenity"), build_class_cards.bind("Purpose"),
 						build_universal_cards]:
@@ -860,7 +868,7 @@ func build_developer_meta_deck(faction_name: String) -> Array:
 				"Rallying Flame", "Rallying Flame", "Rallying Flame",
 				"Heart of the Charge", "Heart of the Charge",
 				"Rise Together", "Rise Together",
-				"Face It Head-On", "Face It Head-On", "Face It Head-On",
+				"Courage Unbroken", "Courage Unbroken", "Courage Unbroken",
 				"Never Quit", "Never Quit", "Never Quit"
 			])
 		"Hope":
@@ -1037,7 +1045,7 @@ func show_class_selection() -> void:
 		"Defense • Control • Protection",
         "Growth • Planning • Finishers"
 	]
-	var platinum_names := ["Beacon of Hope", "Rally the Free", "Inner Peace", "Walking Free"]
+	var platinum_names := ["Lyra, Voice of Dawn", "Rally the Free", "Inner Peace", "Walking Free"]
 
 	for i in range(4):
 		var button := make_class_choice(classes[i], descriptions[i], platinum_names[i])
@@ -1376,7 +1384,7 @@ func leader_speech_bubble(leader: Control, text: String, accent: Color) -> void:
 	bubble.pivot_offset = Vector2(bubble_width * 0.5, bubble_height * 0.5)
 	bubble.scale = Vector2(0.3, 0.3)
 	bubble.mouse_filter = Control.MOUSE_FILTER_IGNORE
-	bubble.position = leader.global_position + Vector2(leader.size.x * 0.5 - bubble_width * 0.5, -bubble_height - 10)
+	bubble.position = Vector2(leader.position.x - bubble_width - 12 if leader.position.x > 640 else leader.position.x + leader.size.x + 12, 65)
 	if not safe_add_child(self, bubble): return
 	var line := Label.new()
 	line.text = text
@@ -1485,207 +1493,132 @@ func play_sponsor_evolution_animation(unit: Dictionary, player_side: bool) -> vo
 	var index: int = find_board_unit_index(unit, player_side)
 	if index < 0 or bool(board[index].get("evolved", false)):
 		return
-	var area: Control = player_board_area if player_side else enemy_board_area
-	var card_view: CardView = find_card_view_for_board_index(area, index)
-	if card_view == null:
-		return
 	unit = board[index]
-
+	var was_busy: bool = busy
 	busy = true
-	var old_music_db := music_player.volume_db if is_instance_valid(music_player) else -5.0
-	if is_instance_valid(music_player):
-		music_player.volume_db = old_music_db - 12.0
-
-	card_view.z_index = 1400
-	var original_position := card_view.position
-	var original_scale    := card_view.scale
-	var screen_center     := Vector2(640.0, 360.0)
-	# Card rests left-of-centre so the sponsee portrait has room on the right.
-	var card_dest := screen_center - card_view.size * 0.5 - area.global_position + Vector2(-120, 0)
-
-	# ── Dark overlay ────────────────────────────────────────────────────────
-	var dimmer := ColorRect.new()
-	dimmer.color         = Color(0.01, 0.012, 0.025, 0.0)
-	dimmer.z_index       = 1200
-	dimmer.mouse_filter  = Control.MOUSE_FILTER_IGNORE
-	dimmer.set_anchors_and_offsets_preset(Control.PRESET_FULL_RECT)
-	add_child(dimmer)
-
-	# ── Cinematic background (Sponsor's scene) ──────────────────────────────
-	var cinematic_bg := TextureRect.new()
-	var _cin_tex := load("res://assets/cards/full/jd-080-cinematic.jpg") as Texture2D
-	cinematic_bg.texture     = _cin_tex
-	cinematic_bg.z_index     = 1205
-	cinematic_bg.modulate    = Color(1.0, 1.0, 1.0, 0.0)
-	cinematic_bg.mouse_filter = Control.MOUSE_FILTER_IGNORE
-	cinematic_bg.set_anchors_and_offsets_preset(Control.PRESET_FULL_RECT)
-	cinematic_bg.expand_mode  = TextureRect.EXPAND_IGNORE_SIZE
-	cinematic_bg.stretch_mode = TextureRect.STRETCH_KEEP_ASPECT_COVERED
-	add_child(cinematic_bg)
-
-	# ── Sponsee portrait (slides in from the right) ─────────────────────────
-	var sponsee_preview  := card("Sponsee", 2, 2, 2, "Universal", "Token", "sponsee", 0, "", "hands")
-	var sponsee_portrait := build_art_medallion(
-		CardArt.resolve(sponsee_preview), Vector2(920, 180), Vector2(220, 300),
-		Color(1.0, 0.88, 0.44))
-	sponsee_portrait.modulate = Color(1, 1, 1, 0)
-	sponsee_portrait.z_index  = 1310
-	add_child(sponsee_portrait)
-
-	# ── Quote / title text ──────────────────────────────────────────────────
-	var line_label := Label.new()
-	line_label.text        = "\"YOU ARE NEVER ALONE.\""
-	line_label.position    = Vector2(160, 505)
-	line_label.size        = Vector2(960, 60)
-	line_label.horizontal_alignment = HORIZONTAL_ALIGNMENT_CENTER
-	line_label.add_theme_font_size_override("font_size", ui_font(40))
-	line_label.add_theme_color_override("font_color",        Color(1.0, 0.95, 0.72))
-	line_label.add_theme_color_override("font_shadow_color", Color(0.0, 0.0, 0.0, 0.90))
-	line_label.add_theme_constant_override("shadow_offset_x", 3)
-	line_label.add_theme_constant_override("shadow_offset_y", 4)
-	line_label.modulate.a  = 0.0
-	line_label.z_index     = 1380
-	add_child(line_label)
-
-	var title_label := Label.new()
-	title_label.text       = "GUIDANCE BECOMES FREEDOM"
-	title_label.position   = Vector2(200, 576)
-	title_label.size       = Vector2(880, 36)
-	title_label.horizontal_alignment = HORIZONTAL_ALIGNMENT_CENTER
-	title_label.add_theme_font_size_override("font_size", ui_font(20))
-	title_label.add_theme_color_override("font_color", Color(1.0, 0.78, 0.30))
-	title_label.modulate.a = 0.0
-	title_label.z_index    = 1380
-	add_child(title_label)
-
-	# ── Phase 1 — dim + cinematic rise + card zoom ──────────────────────────
-	var rise := create_tween().set_parallel(true)
-	rise.set_trans(Tween.TRANS_EXPO).set_ease(Tween.EASE_OUT)
-	rise.tween_property(dimmer,       "color:a",           0.90,             0.35)
-	rise.tween_property(cinematic_bg, "modulate:a",        0.55,             0.50)
-	rise.tween_property(card_view,    "position",          card_dest,        0.40)
-	rise.tween_property(card_view,    "scale",  Vector2(2.0, 2.0),           0.40)
-	await rise.finished
-
-	# ── Phase 2 — white flash + sunburst rays ──────────────────────────────
-	# White flash: full-screen, very brief — the card "transforms" in the light.
-	var flash := ColorRect.new()
-	flash.color       = Color(1.0, 1.0, 1.0, 0.0)
-	flash.z_index     = 1450
-	flash.mouse_filter = Control.MOUSE_FILTER_IGNORE
-	flash.set_anchors_and_offsets_preset(Control.PRESET_FULL_RECT)
-	add_child(flash)
-	var flash_t := create_tween()
-	flash_t.set_trans(Tween.TRANS_QUAD)
-	flash_t.tween_property(flash, "color:a", 0.92, 0.08)
-	flash_t.tween_property(flash, "color:a", 0.0,  0.22)
-	flash_t.finished.connect(flash.queue_free)
-
-	play_sfx("sponsor_evolve")
-
-	# Sunburst — 16 thin gold rays expanding from the card center.
-	# Each ray is a ColorRect whose pivot is at its own top-left, rotated
-	# so it points outward from screen_center.
-	var burst_origin := screen_center + Vector2(-120, 0)  # matches card_dest center
-	var ray_nodes: Array = []
-	for ri in range(16):
-		var ray := ColorRect.new()
-		ray.size          = Vector2(4, 260)
-		ray.color         = Color(1.0, 0.84, 0.22, 0.80)
-		ray.pivot_offset  = Vector2(2, 0)
-		ray.position      = burst_origin - Vector2(2, 0)
-		ray.rotation      = ri * TAU / 16.0
-		ray.z_index       = 1240
-		ray.mouse_filter  = Control.MOUSE_FILTER_IGNORE
-		add_child(ray)
-		ray_nodes.append(ray)
-		var rt := create_tween().set_parallel(true)
-		rt.set_trans(Tween.TRANS_EXPO).set_ease(Tween.EASE_OUT)
-		rt.tween_property(ray, "color:a",            0.0, 0.55).set_delay(0.08)
-		rt.finished.connect(ray.queue_free)
-
-	# Concentric glow rings (3 circles made from square ColorRects with
-	# modulate — each offset so they look centred on burst_origin).
-	var ring_colors := [Color(1.0, 0.88, 0.40, 0.30),
-						Color(1.0, 0.72, 0.18, 0.18),
-						Color(0.90, 0.60, 0.10, 0.10)]
-	var ring_nodes: Array = []
-	for rk in range(3):
-		var sz := float(200 + rk * 130)
-		var ring := ColorRect.new()
-		ring.size         = Vector2(sz, sz)
-		ring.color        = ring_colors[rk]
-		ring.position     = burst_origin - Vector2(sz * 0.5, sz * 0.5)
-		ring.z_index      = 1215 + rk
-		ring.mouse_filter = Control.MOUSE_FILTER_IGNORE
-		add_child(ring)
-		ring_nodes.append(ring)
-		# Pulse outward then fade
-		var rnt := create_tween().set_parallel(true)
-		rnt.set_trans(Tween.TRANS_SINE).set_ease(Tween.EASE_OUT)
-		rnt.tween_property(ring, "scale",      Vector2(1.6, 1.6), 0.70)
-		rnt.tween_property(ring, "color:a",    0.0,               0.60)
-		rnt.finished.connect(ring.queue_free)
-
-	spawn_sparkle_burst(burst_origin, 20,
-		[Color(1.0, 0.86, 0.34), Color(1.0, 1.0, 1.0), Color(1.0, 0.60, 0.10)], self, 110.0)
-	await get_tree().create_timer(0.30).timeout
-
-	# ── Phase 3 — voice + quote ────────────────────────────────────────────
-	await play_signature_voice("The Sponsor", player_side, false)
-	var quote_t := create_tween()
-	quote_t.set_trans(Tween.TRANS_QUAD).set_ease(Tween.EASE_OUT)
-	quote_t.tween_property(line_label, "modulate:a", 1.0, 0.35)
-	await quote_t.finished
-
-	# ── Phase 4 — sponsee portrait slides in + title + connection spark ────
-	# Slide sponsee in from the right
-	var connect_t := create_tween().set_parallel(true)
-	connect_t.set_trans(Tween.TRANS_BACK).set_ease(Tween.EASE_OUT)
-	connect_t.tween_property(sponsee_portrait, "position",    Vector2(820, 180), 0.40)
-	connect_t.tween_property(sponsee_portrait, "modulate:a",  1.0,               0.35)
-	connect_t.set_trans(Tween.TRANS_QUAD)
-	connect_t.tween_property(title_label,      "modulate:a",  1.0,               0.30)
-	await connect_t.finished
-
-	# Connection spark — runs from card to sponsee in a brief burst
-	spawn_sparkle_burst(burst_origin + Vector2(160, 0), 10,
-		[Color(1.0, 0.86, 0.34), Color(1.0, 1.0, 1.0)], self, 60.0)
-	spawn_sparkle_burst(Vector2(870, 330), 10,
-		[Color(1.0, 0.86, 0.34), Color(1.0, 1.0, 1.0)], self, 60.0)
-	await get_tree().create_timer(0.45).timeout
-
-	# ── Apply evolution stats ───────────────────────────────────────────────
-	unit["attack"]       = int(unit.get("attack", 0)) + 2
-	unit["health"]       = int(unit.get("health", 0)) + 2
-	unit["max_health"]   = int(unit.get("max_health", unit.get("health", 0))) + 2
-	unit["evolved"]      = true
-	unit["can_attack"]   = true
+	unit["attack"] = int(unit.get("attack", 0)) + 2
+	unit["health"] = int(unit.get("health", 0)) + 2
+	unit["max_health"] = int(unit.get("max_health", unit.get("health", 0))) + 2
+	unit["evolved"] = true
+	unit["can_attack"] = true
 	unit["evolved_this_turn"] = true
 	board[index] = unit
-
-	await create_sponsee(player_side)
-
-	# ── Phase 5 — everything fades out + card returns ──────────────────────
-	var return_t := create_tween().set_parallel(true)
-	return_t.set_trans(Tween.TRANS_QUAD).set_ease(Tween.EASE_IN_OUT)
-	return_t.tween_property(card_view,        "position",    original_position, 0.30)
-	return_t.tween_property(card_view,        "scale",       original_scale,    0.30)
-	return_t.tween_property(dimmer,           "color:a",     0.0,               0.30)
-	return_t.tween_property(cinematic_bg,     "modulate:a",  0.0,               0.28)
-	return_t.tween_property(sponsee_portrait, "modulate:a",  0.0,               0.24)
-	return_t.tween_property(line_label,       "modulate:a",  0.0,               0.24)
-	return_t.tween_property(title_label,      "modulate:a",  0.0,               0.24)
-	await return_t.finished
-
-	card_view.z_index = 0
-	for n in [dimmer, cinematic_bg, sponsee_portrait, line_label, title_label]:
-		if is_instance_valid(n):
-			n.queue_free()
+	var old_music_db: float = music_player.volume_db if is_instance_valid(music_player) else -5.0
+	if is_instance_valid(music_player):
+		music_player.volume_db = old_music_db - 12.0
+	var layer := Control.new()
+	layer.size = Vector2(1280, 720)
+	layer.z_index = 1500
+	layer.mouse_filter = Control.MOUSE_FILTER_STOP
+	add_child(layer)
+	var shade := ColorRect.new()
+	shade.size = layer.size
+	shade.color = Color(0.015, 0.012, 0.025, 0.98)
+	layer.add_child(shade)
+	var scene := TextureRect.new()
+	var path := "res://assets/cards/full/jd-080-cinematic.jpg"
+	scene.texture = load(path) as Texture2D if ResourceLoader.exists(path) else CardArt.resolve(unit)
+	scene.expand_mode = TextureRect.EXPAND_IGNORE_SIZE
+	scene.stretch_mode = TextureRect.STRETCH_KEEP_ASPECT_COVERED
+	scene.size = layer.size
+	scene.modulate.a = 0.0
+	layer.add_child(scene)
+	var gold := Color(1.0, 0.78, 0.28)
+	var halo := TextureRect.new()
+	halo.texture = _make_radial_glow_tex(gold, 512, 512)
+	halo.expand_mode = TextureRect.EXPAND_IGNORE_SIZE
+	halo.size = Vector2(650, 650)
+	halo.position = Vector2(315, 30)
+	halo.modulate.a = 0.0
+	layer.add_child(halo)
+	var portrait := TextureRect.new()
+	portrait.texture = CardArt.resolve(unit)
+	portrait.expand_mode = TextureRect.EXPAND_IGNORE_SIZE
+	portrait.stretch_mode = TextureRect.STRETCH_KEEP_ASPECT_CENTERED
+	portrait.size = Vector2(420, 430)
+	portrait.position = Vector2(430, 105)
+	portrait.pivot_offset = portrait.size * 0.5
+	portrait.scale = Vector2(0.8, 0.8)
+	portrait.modulate.a = 0.0
+	layer.add_child(portrait)
+	var title := _cinematic_evo_label(layer, "THE SPONSOR", 48, 36, gold)
+	var quote := _cinematic_evo_label(layer, "YOU ARE NEVER ALONE.", 32, 555, Color.WHITE)
+	var subtitle := _cinematic_evo_label(layer, "GUIDANCE BECOMES FREEDOM  •  +2 / +2", 22, 610, gold)
+	title.modulate.a = 0.0
+	quote.modulate.a = 0.0
+	subtitle.modulate.a = 0.0
+	var rise := layer.create_tween().set_parallel(true)
+	rise.tween_property(scene, "modulate:a", 0.48, 1.0)
+	rise.tween_property(halo, "modulate:a", 0.85, 1.0)
+	rise.tween_property(portrait, "modulate:a", 1.0, 0.8)
+	rise.tween_property(portrait, "scale", Vector2.ONE, 1.0).set_trans(Tween.TRANS_CUBIC).set_ease(Tween.EASE_OUT)
+	rise.tween_property(title, "modulate:a", 1.0, 0.8)
+	await rise.finished
+	play_sfx("sponsor_evolve")
+	_cinematic_evo_burst(layer, Vector2(640, 350), gold, 5, 72)
+	var reveal := layer.create_tween().set_parallel(true)
+	reveal.tween_property(quote, "modulate:a", 1.0, 0.65)
+	reveal.tween_property(subtitle, "modulate:a", 1.0, 0.7).set_delay(0.5)
+	await reveal.finished
+	await play_signature_voice("The Sponsor", player_side, false)
+	await get_tree().create_timer(0.8).timeout
+	var fade := layer.create_tween()
+	fade.tween_property(layer, "modulate:a", 0.0, 0.5)
+	await fade.finished
+	layer.queue_free()
 	if is_instance_valid(music_player):
 		music_player.volume_db = old_music_db
-	busy = false
-	await show_vfx("THE SPONSOR — YOU NEVER WALK ALONE", area_center(player_side), Color(1.0, 0.84, 0.34))
+	await create_sponsee(player_side)
+	busy = was_busy
+	await show_vfx("THE SPONSOR — YOU NEVER WALK ALONE", area_center(player_side), gold)
+
+func _cinematic_evo_label(layer: Control, value: String, font_size: int, y: float, tint: Color) -> Label:
+	var label := Label.new()
+	label.text = value
+	label.position = Vector2(80, y)
+	label.size = Vector2(1120, 64)
+	label.horizontal_alignment = HORIZONTAL_ALIGNMENT_CENTER
+	label.add_theme_font_size_override("font_size", font_size)
+	label.add_theme_color_override("font_color", tint)
+	label.add_theme_color_override("font_outline_color", Color.BLACK)
+	label.add_theme_constant_override("outline_size", 8)
+	label.mouse_filter = Control.MOUSE_FILTER_IGNORE
+	layer.add_child(label)
+	return label
+
+func _cinematic_evo_burst(layer: Control, center: Vector2, tint: Color, rings: int, count: int) -> void:
+	for i in range(rings):
+		var ring := Panel.new()
+		ring.size = Vector2(240, 240)
+		ring.position = center - ring.size * 0.5
+		ring.pivot_offset = ring.size * 0.5
+		ring.mouse_filter = Control.MOUSE_FILTER_IGNORE
+		var style := StyleBoxFlat.new()
+		style.bg_color = Color.TRANSPARENT
+		style.border_color = tint
+		style.set_border_width_all(4)
+		style.set_corner_radius_all(120)
+		ring.add_theme_stylebox_override("panel", style)
+		layer.add_child(ring)
+		ring.scale = Vector2(0.4, 0.4)
+		ring.modulate.a = 0.0
+		var t := ring.create_tween()
+		t.tween_interval(i * 0.12)
+		t.tween_property(ring, "modulate:a", 0.8, 0.08)
+		t.tween_property(ring, "scale", Vector2(4.5, 4.5), 0.85).set_trans(Tween.TRANS_EXPO).set_ease(Tween.EASE_OUT)
+		t.parallel().tween_property(ring, "modulate:a", 0.0, 0.85)
+	for i in range(count):
+		var spark := ColorRect.new()
+		spark.size = Vector2(3, 12)
+		spark.color = tint.lightened(float(i % 3) * 0.2)
+		spark.position = center
+		var angle: float = TAU * float(i) / float(count)
+		spark.rotation = angle - PI * 0.5
+		spark.mouse_filter = Control.MOUSE_FILTER_IGNORE
+		layer.add_child(spark)
+		var t := spark.create_tween().set_parallel(true)
+		t.tween_property(spark, "position", center + Vector2.from_angle(angle) * (250.0 + float(i % 7) * 65.0), 1.1).set_trans(Tween.TRANS_EXPO).set_ease(Tween.EASE_OUT)
+		t.tween_property(spark, "modulate:a", 0.0, 1.1)
 
 func buff_deck_followers(player_side: bool, faction: String, amount: int) -> void:
 	var deck: Array = player_deck if player_side else enemy_deck
@@ -2003,6 +1936,8 @@ func build_ui() -> void:
 	var _init_ac := class_accent_color(selected_class if selected_class != "" else "Hope")
 	_battle_class_shade.color = Color(_init_ac.r * 0.16, _init_ac.g * 0.16, _init_ac.b * 0.22, 0.38)
 
+	_cinematic_arena_trim()
+
 	# A slim header bar grounds the title and HOME/RESTART controls instead of
 	# leaving them floating loose over the battlefield artwork.
 	var header_bar := Panel.new()
@@ -2037,12 +1972,12 @@ func build_ui() -> void:
 	title_underline.mouse_filter = Control.MOUSE_FILTER_IGNORE
 	add_child(title_underline)
 
-	enemy_hand_area = Control.new(); enemy_hand_area.position = Vector2(355, 58); enemy_hand_area.size = Vector2(570, 76); add_child(enemy_hand_area)
-	enemy_board_area = Control.new(); enemy_board_area.position = Vector2(245, 148); enemy_board_area.size = Vector2(790, 144); enemy_board_area.z_index = 60; enemy_board_area.clip_contents = false; add_child(enemy_board_area)
+	enemy_hand_area = Control.new(); enemy_hand_area.position = Vector2(355, 49); enemy_hand_area.size = Vector2(570, 76); add_child(enemy_hand_area)
+	enemy_board_area = Control.new(); enemy_board_area.position = Vector2(245, 184); enemy_board_area.size = Vector2(790, 110); enemy_board_area.z_index = 60; enemy_board_area.clip_contents = false; add_child(enemy_board_area)
 	# Amulet rows sit flush against the inside edge of each board so they
 	# never occupy the open battlefield center.  Empty slots are hidden so
 	# "RECOVERY SKILL" placeholders never clutter the screen.
-	player_board_area = Control.new(); player_board_area.position = Vector2(245, 355); player_board_area.size = Vector2(790, 144); player_board_area.z_index = 60; player_board_area.clip_contents = false; add_child(player_board_area)
+	player_board_area = Control.new(); player_board_area.position = Vector2(245, 350); player_board_area.size = Vector2(790, 110); player_board_area.z_index = 60; player_board_area.clip_contents = false; add_child(player_board_area)
 	# IMPORTANT: amulet areas must be added AFTER the board areas.  Godot gives
 	# input to later siblings first (they draw on top); when the amulet row was
 	# added before player_board_area (which fully overlaps it at y=365), the
@@ -2054,10 +1989,10 @@ func build_ui() -> void:
 	# parent silently prevents ALL children from receiving gui_input in Godot 4,
 	# so the amulet holder panels (MOUSE_FILTER_STOP) inside never saw taps.
 	# PASS lets events fall through to the board behind when no child catches them.
-	enemy_amulet_area = Control.new(); enemy_amulet_area.position = Vector2(245, 236); enemy_amulet_area.size = Vector2(790, 92); enemy_amulet_area.z_index = 65; enemy_amulet_area.clip_contents = false; enemy_amulet_area.mouse_filter = Control.MOUSE_FILTER_PASS; add_child(enemy_amulet_area)
-	player_amulet_area = Control.new(); player_amulet_area.position = Vector2(245, 360); player_amulet_area.size = Vector2(790, 92); player_amulet_area.z_index = 65; player_amulet_area.clip_contents = false; player_amulet_area.mouse_filter = Control.MOUSE_FILTER_PASS; add_child(player_amulet_area)
+	enemy_amulet_area = Control.new(); enemy_amulet_area.position = Vector2(245, 125); enemy_amulet_area.size = Vector2(790, 55); enemy_amulet_area.z_index = 65; enemy_amulet_area.clip_contents = false; enemy_amulet_area.mouse_filter = Control.MOUSE_FILTER_PASS; add_child(enemy_amulet_area)
+	player_amulet_area = Control.new(); player_amulet_area.position = Vector2(245, 463); player_amulet_area.size = Vector2(790, 55); player_amulet_area.z_index = 65; player_amulet_area.clip_contents = false; player_amulet_area.mouse_filter = Control.MOUSE_FILTER_PASS; add_child(player_amulet_area)
 	# Keep the hand in a dedicated bottom tray so it never covers the battlefield.
-	player_hand_area = Control.new(); player_hand_area.position = Vector2(150, 538); player_hand_area.size = Vector2(880, 170); player_hand_area.clip_contents = false; player_hand_area.z_index = 120; add_child(player_hand_area)
+	player_hand_area = Control.new(); player_hand_area.position = Vector2(190, 538); player_hand_area.size = Vector2(840, 170); player_hand_area.clip_contents = false; player_hand_area.z_index = 120; add_child(player_hand_area)
 
 	# ── Player deck pile ──────────────────────────────────────────────────────
 	# A small stack of face-down cards showing the player's equipped sleeve.
@@ -2087,20 +2022,20 @@ func build_ui() -> void:
 	_player_deck_count_label.z_index = 115
 	add_child(_player_deck_count_label)
 
-	enemy_leader = make_leader("OPPONENT", Vector2(12, 62), false)
+	enemy_leader = make_leader("OPPONENT", Vector2(27, 62), false)
 	enemy_leader.pressed.connect(func(): leader_clicked(false))
 	add_child(enemy_leader)
-	player_leader = make_leader("YOU", Vector2(1080, 285), true)
+	player_leader = make_leader("YOU", Vector2(1064, 92), true)
 	player_leader.pressed.connect(func(): leader_clicked(true))
 	add_child(player_leader)
 
 	# HP badge overlaps the very bottom of the portrait — integrated rather
 	# than floating separately.  Offset (90, 248) places it just inside the
 	# bottom edge of the 260 px tall portrait.
-	enemy_health_label = make_hp_label(enemy_leader.position + Vector2(90, 248), class_accent_color(enemy_class))
+	enemy_health_label = make_hp_label(enemy_leader.position + Vector2(44, 248), class_accent_color(enemy_class))
 	enemy_health_label.z_index = 130
 	add_child(enemy_health_label)
-	player_health_label = make_hp_label(player_leader.position + Vector2(90, 248), class_accent_color(selected_class))
+	player_health_label = make_hp_label(Vector2(1108, 351), class_accent_color(selected_class))
 	player_health_label.z_index = 130
 	add_child(player_health_label)
 
@@ -2111,8 +2046,8 @@ func build_ui() -> void:
 	# badge up near the header where players are already looking, and keep
 	# the hand count as a separate, smaller label near the hand tray.
 	var turn_panel := Panel.new()
-	turn_panel.position = Vector2(555, 298)
-	turn_panel.size = Vector2(170, 44)
+	turn_panel.position = Vector2(455, 298)
+	turn_panel.size = Vector2(370, 44)
 	turn_panel.z_index = 140
 	var turn_panel_style := StyleBoxFlat.new()
 	turn_panel_style.bg_color = Color(0.03, 0.045, 0.08, 0.94)
@@ -2121,11 +2056,11 @@ func build_ui() -> void:
 	turn_panel_style.set_corner_radius_all(20)
 	turn_panel_style.shadow_color = Color(0, 0, 0, 0.5)
 	turn_panel_style.shadow_size = 8
-	turn_panel.add_theme_stylebox_override("panel", turn_panel_style)
+	turn_panel.add_theme_stylebox_override("panel", _v08_metal_style(turn_panel_style.bg_color, turn_panel_style.border_color))
 	add_child(turn_panel)
 	turn_label = Label.new()
 	turn_label.position = Vector2(0, 0)
-	turn_label.size = Vector2(170, 44)
+	turn_label.size = Vector2(370, 44)
 	turn_label.horizontal_alignment = HORIZONTAL_ALIGNMENT_CENTER
 	turn_label.vertical_alignment = VERTICAL_ALIGNMENT_CENTER
 	turn_label.add_theme_font_size_override("font_size", ui_font(19))
@@ -2133,15 +2068,15 @@ func build_ui() -> void:
 	turn_panel.add_child(turn_label)
 
 	hand_count_label = Label.new()
-	hand_count_label.position = Vector2(150, 510)
+	hand_count_label.position = Vector2(260, 518)
 	hand_count_label.size = Vector2(200, 24)
 	hand_count_label.add_theme_font_size_override("font_size", ui_font(13))
 	hand_count_label.add_theme_color_override("font_color", Color(0.82, 0.88, 0.96))
 	add_child(hand_count_label)
 
-	status_label = Label.new(); status_label.position = Vector2(280, 260); status_label.size = Vector2(720, 32); status_label.horizontal_alignment = HORIZONTAL_ALIGNMENT_CENTER; status_label.vertical_alignment = VERTICAL_ALIGNMENT_CENTER; status_label.add_theme_font_size_override("font_size", ui_font(16)); status_label.add_theme_color_override("font_color", Color(0.96, 0.91, 0.72)); add_child(status_label)
+	status_label = Label.new(); status_label.position = Vector2(260, 300); status_label.size = Vector2(188, 44); status_label.autowrap_mode = TextServer.AUTOWRAP_WORD_SMART; status_label.horizontal_alignment = HORIZONTAL_ALIGNMENT_CENTER; status_label.vertical_alignment = VERTICAL_ALIGNMENT_CENTER; status_label.add_theme_font_size_override("font_size", ui_font(12)); status_label.add_theme_color_override("font_color", Color(0.96, 0.91, 0.72)); add_child(status_label)
 
-	end_turn_button = Button.new(); end_turn_button.text = "END TURN"; end_turn_button.position = Vector2(1075, 278); end_turn_button.size = Vector2(170, 58); end_turn_button.add_theme_font_size_override("font_size", ui_font(19)); end_turn_button.pressed.connect(end_player_turn); add_child(end_turn_button)
+	end_turn_button = Button.new(); end_turn_button.text = "END TURN"; end_turn_button.position = Vector2(1050, 590); end_turn_button.size = Vector2(205, 44); end_turn_button.add_theme_font_size_override("font_size", ui_font(19)); end_turn_button.pressed.connect(end_player_turn); add_child(end_turn_button)
 
 	build_turn_timer()
 	build_momentum_control()
@@ -2149,23 +2084,43 @@ func build_ui() -> void:
 
 	var restart := _make_header_pill_button("RESTART", Vector2(1165, 10)); restart.tooltip_text = "Restart this battle"; restart.pressed.connect(func(): get_tree().reload_current_scene()); add_child(restart)
 	var home := _make_header_pill_button("HOME", Vector2(1062, 10)); home.pressed.connect(func():
-		var _nav := ConfigFile.new(); _nav.set_value("nav","return_from_battle",true); _nav.save("user://nav.cfg")
+		var _nav := ConfigFile.new(); _nav.set_value("nav","return_from_battle",true); _nav.save(NetworkManager.scoped_state_path("nav"))
 		get_tree().change_scene_to_file("res://main.tscn")); add_child(home)
 
 	overlay = ColorRect.new(); overlay.color = Color(0, 0, 0, 0.68); overlay.set_anchors_and_offsets_preset(Control.PRESET_FULL_RECT); overlay.visible = false; overlay.mouse_filter = Control.MOUSE_FILTER_STOP; add_child(overlay)
 	apply_mobile_touch_targets()
 	build_emote_buttons()
+	_cinematic_button_style(end_turn_button)
+	for state in ["normal", "hover", "pressed"]:
+		var finish_style := StyleBoxFlat.new()
+		finish_style.bg_color = Color("18344d") if state == "normal" else Color("325675")
+		finish_style.border_color = Color("e8c77c")
+		finish_style.set_border_width_all(3)
+		finish_style.set_corner_radius_all(5)
+		finish_style.shadow_color = Color(0.72, 0.49, 0.16, 0.35)
+		finish_style.shadow_size = 4
+		end_turn_button.add_theme_stylebox_override(state, _dawn_action_style(finish_style.bg_color, finish_style.border_color))
+	_cinematic_button_style(momentum_button)
+	for state in ["normal", "hover", "pressed"]:
+		var ms := StyleBoxFlat.new()
+		ms.bg_color = Color("44351e") if state == "normal" else Color("66502b")
+		ms.border_color = Color("e5bd69")
+		ms.set_border_width_all(1)
+		ms.set_corner_radius_all(7)
+		momentum_button.add_theme_stylebox_override(state, _dawn_action_style(ms.bg_color, ms.border_color))
+	_phase3_label(self, "YOUR LEADER", Vector2(1048, 70), Vector2(212, 18), 13, Color("e9d6a3"))
+
 
 func apply_mobile_touch_targets() -> void:
 	if not is_mobile_device():
 		return
 	if is_instance_valid(end_turn_button):
-		end_turn_button.size = Vector2(190, 68)
-		end_turn_button.position = Vector2(1055, 268)
+		end_turn_button.size = Vector2(205, 48)
+		end_turn_button.position = Vector2(1050, 590)
 	if is_instance_valid(player_leader):
-		player_leader.scale = Vector2(1.08, 1.08)
+		player_leader.scale = Vector2.ONE
 	if is_instance_valid(enemy_leader):
-		enemy_leader.scale = Vector2(1.08, 1.08)
+		enemy_leader.scale = Vector2.ONE
 
 func build_play_point_counter() -> void:
 	# No container box — floating gem pips directly on the scene.
@@ -2174,9 +2129,9 @@ func build_play_point_counter() -> void:
 
 	# Small "PP" label
 	var pp_tag := Label.new()
-	pp_tag.text = "PP"
-	pp_tag.position = Vector2(1040, 558)
-	pp_tag.size = Vector2(26, 16)
+	pp_tag.text = "PLAY POINTS"
+	pp_tag.position = Vector2(1054, 402)
+	pp_tag.size = Vector2(120, 20)
 	pp_tag.add_theme_font_size_override("font_size", ui_font(11))
 	pp_tag.add_theme_color_override("font_color", Color(0.45, 0.78, 1.0, 0.90))
 	pp_tag.mouse_filter = Control.MOUSE_FILTER_IGNORE
@@ -2184,24 +2139,24 @@ func build_play_point_counter() -> void:
 
 	# "X / Y" counter — tiny, right of PP tag
 	mana_label = Label.new()
-	mana_label.position = Vector2(1063, 558)
-	mana_label.size = Vector2(54, 16)
+	mana_label.position = Vector2(1180, 397)
+	mana_label.size = Vector2(74, 28)
 	mana_label.horizontal_alignment = HORIZONTAL_ALIGNMENT_LEFT
-	mana_label.add_theme_font_size_override("font_size", ui_font(11))
+	mana_label.add_theme_font_size_override("font_size", ui_font(20))
 	mana_label.add_theme_color_override("font_color", Color(0.78, 0.94, 1.0, 0.80))
 	mana_label.mouse_filter = Control.MOUSE_FILTER_IGNORE
 	add_child(mana_label)
 
 	# Gem pips — 2 rows × 5, round panels
-	var pip_size := Vector2(18, 18)
-	var pip_gap := 22          # center-to-center distance
-	var row_w   := 5 * pip_gap - (pip_gap - int(pip_size.x))  # 106 px
-	var pip_ox  := int(1036 + (216 - row_w) * 0.5)            # center in PP zone
-	var row_ys  := [554, 577, 600]  # top row, middle row, bottom row
+	var pip_size := Vector2(19, 19)
+	var pip_gap := 33          # center-to-center distance
+	var row_w   := 6 * pip_gap - (pip_gap - int(pip_size.x))  # 106 px
+	var pip_ox  := int(1040 + (228 - row_w) * 0.5)            # center in PP zone
+	var row_ys  := [426, 447]  # top row, middle row, bottom row
 	for i in range(MAX_MANA):
 		var pip := Panel.new()
-		var row := i / 5
-		var col := i % 5
+		var row: int = floori(float(i) / 6.0)
+		var col := i % 6
 		pip.position = Vector2(pip_ox + col * pip_gap, row_ys[row])
 		pip.size = pip_size
 		pip.mouse_filter = Control.MOUSE_FILTER_IGNORE
@@ -2210,6 +2165,14 @@ func build_play_point_counter() -> void:
 		st.set_corner_radius_all(9)
 		pip.add_theme_stylebox_override("panel", st)
 		add_child(pip)
+		var gem := Polygon2D.new()
+		gem.name = "Crystal"
+		gem.polygon = PackedVector2Array([Vector2(9, 0), Vector2(18, 6), Vector2(15, 15), Vector2(9, 19), Vector2(3, 15), Vector2(0, 6)])
+		pip.add_child(gem)
+		var facet := Polygon2D.new()
+		facet.name = "Facet"
+		facet.polygon = PackedVector2Array([Vector2(9, 1), Vector2(9, 18), Vector2(1, 6)])
+		gem.add_child(facet)
 		pp_pips.append(pip)
 
 func leader_name_for(faction_name: String) -> String:
@@ -2277,19 +2240,20 @@ func play_leader_voice() -> void:
 
 func build_turn_timer() -> void:
 	var timer_panel := Panel.new()
-	timer_panel.position = Vector2(1042, 215)
+	timer_panel.position = Vector2(1045, 470)
 	timer_panel.size = Vector2(218, 54)
 	var timer_style := StyleBoxFlat.new()
-	timer_style.bg_color = Color(0.025, 0.055, 0.085, 0.96)
+	timer_style.bg_color = Color.TRANSPARENT
 	timer_style.border_color = Color(0.90, 0.72, 0.38)
-	timer_style.set_border_width_all(2)
+	timer_style.set_border_width_all(0)
 	timer_style.set_corner_radius_all(12)
 	timer_panel.add_theme_stylebox_override("panel", timer_style)
 	add_child(timer_panel)
 
 	turn_timer_label = Label.new()
-	turn_timer_label.position = Vector2(8, 2)
-	turn_timer_label.size = Vector2(202, 20)
+	turn_timer_label.position = Vector2(8, 0)
+	turn_timer_label.size = Vector2(202, 30)
+	turn_timer_label.vertical_alignment = VERTICAL_ALIGNMENT_CENTER
 	turn_timer_label.horizontal_alignment = HORIZONTAL_ALIGNMENT_CENTER
 	turn_timer_label.add_theme_font_size_override("font_size", ui_font(16))
 	turn_timer_label.text = "TURN TIME  75"
@@ -2297,7 +2261,7 @@ func build_turn_timer() -> void:
 
 	if practice_mode:
 		var practice_badge := Label.new()
-		practice_badge.position = Vector2(1042, 187)
+		practice_badge.position = Vector2(15, 15)
 		practice_badge.size = Vector2(218, 24)
 		practice_badge.horizontal_alignment = HORIZONTAL_ALIGNMENT_CENTER
 		practice_badge.add_theme_font_size_override("font_size", ui_font(13))
@@ -2306,13 +2270,27 @@ func build_turn_timer() -> void:
 		add_child(practice_badge)
 
 	turn_timer_bar = ProgressBar.new()
-	turn_timer_bar.position = Vector2(10, 25)
-	turn_timer_bar.size = Vector2(198, 18)
+	turn_timer_bar.position = Vector2(10, 34)
+	turn_timer_bar.size = Vector2(198, 6)
 	turn_timer_bar.min_value = 0
 	turn_timer_bar.max_value = PRACTICE_TURN_TIME_SECONDS if practice_mode else TURN_TIME_SECONDS
 	turn_timer_bar.value = TURN_TIME_SECONDS
 	turn_timer_bar.show_percentage = false
+	turn_timer_bar.add_theme_font_size_override("font_size", 1)
+	var track := StyleBoxFlat.new()
+	track.bg_color = Color("28384a")
+	track.set_corner_radius_all(2)
+	track.content_margin_top = 0
+	track.content_margin_bottom = 0
+	turn_timer_bar.add_theme_stylebox_override("background", track)
+	var initial_fill := StyleBoxFlat.new()
+	initial_fill.bg_color = Color("d9b66c")
+	initial_fill.set_corner_radius_all(2)
+	initial_fill.content_margin_top = 0
+	initial_fill.content_margin_bottom = 0
+	turn_timer_bar.add_theme_stylebox_override("fill", initial_fill)
 	timer_panel.add_child(turn_timer_bar)
+	turn_timer_bar.set_deferred("size", Vector2(198, 7))
 
 func reset_turn_timer() -> void:
 	turn_time_left = PRACTICE_TURN_TIME_SECONDS if practice_mode else TURN_TIME_SECONDS
@@ -2329,7 +2307,8 @@ func update_turn_timer_ui() -> void:
 	if not is_instance_valid(turn_timer_bar) or not is_instance_valid(turn_timer_label):
 		return
 	turn_timer_bar.value = turn_time_left
-	safe_set_text(turn_timer_label, "TURN TIME  %02d" % int(ceil(turn_time_left)))
+	var seconds_left: int = maxi(0, int(ceil(turn_time_left)))
+	safe_set_text(turn_timer_label, "TIME  %02d:%02d" % [floori(float(seconds_left) / 60.0), seconds_left % 60] if player_turn_active else "OPPONENT’S TURN")
 	var fill := StyleBoxFlat.new()
 	if turn_time_left <= URGENT_WARNING_SECONDS:
 		fill.bg_color = Color(1.0, 0.18, 0.12)
@@ -2338,10 +2317,13 @@ func update_turn_timer_ui() -> void:
 		fill.bg_color = Color(1.0, 0.72, 0.16)
 		turn_timer_label.add_theme_color_override("font_color", Color(1.0, 0.86, 0.38))
 	else:
-		fill.bg_color = Color(0.22, 0.86, 0.48)
-		turn_timer_label.add_theme_color_override("font_color", Color(0.78, 1.0, 0.88))
-	fill.set_corner_radius_all(8)
+		fill.bg_color = Color("d9b66c")
+		turn_timer_label.add_theme_color_override("font_color", Color("fff0c5"))
+	fill.set_corner_radius_all(2)
+	fill.content_margin_top = 0
+	fill.content_margin_bottom = 0
 	turn_timer_bar.add_theme_stylebox_override("fill", fill)
+	turn_timer_bar.size = Vector2(198, 7)
 
 func show_slacking_animation(headline: String, subline: String, urgent: bool) -> void:
 	if is_instance_valid(slacking_popup):
@@ -2412,15 +2394,15 @@ func show_slacking_animation(headline: String, subline: String, urgent: bool) ->
 
 func build_momentum_control() -> void:
 	momentum_button = Button.new()
-	momentum_button.position = Vector2(1015, 585)
-	momentum_button.size = Vector2(205, 66)
+	momentum_button.position = Vector2(1050, 537)
+	momentum_button.size = Vector2(205, 36)
 	momentum_button.text = "MOMENTUM\n0 CHARGES"
-	momentum_button.add_theme_font_size_override("font_size", ui_font(15))
+	momentum_button.add_theme_font_size_override("font_size", ui_font(11))
 	momentum_button.pressed.connect(activate_player_momentum)
 	add_child(momentum_button)
 
 	momentum_label = Label.new()
-	momentum_label.position = Vector2(1010, 658)
+	momentum_label.position = Vector2(12, 355)
 	momentum_label.size = Vector2(210, 24)
 	momentum_label.horizontal_alignment = HORIZONTAL_ALIGNMENT_CENTER
 	momentum_label.add_theme_font_size_override("font_size", ui_font(12))
@@ -2446,16 +2428,16 @@ const EVOLUTION_TIER_GLOWS: Array[Color] = [
 	Color(1.0, 0.88, 0.45),
 	Color(1.0, 0.62, 1.0),
 ]
-const EVOLUTION_TIER_SIZES: Array[int] = [34, 42, 50, 58]
+const EVOLUTION_TIER_SIZES: Array[int] = [42, 42, 42, 42]
 const EVOLUTION_TIER_POS: Array[Vector2] = [
-	Vector2(18, 76), Vector2(62, 68),
-	Vector2(112, 60), Vector2(170, 52)
+	Vector2(8, 59), Vector2(58, 59),
+	Vector2(108, 59), Vector2(158, 59)
 ]
 
 func build_evolution_panel() -> void:
 	var panel := Panel.new()
 	panel.position = Vector2(8, 398)
-	panel.size = Vector2(248, 142)
+	panel.size = Vector2(212, 130)
 	panel.z_index = 120
 	var panel_style := StyleBoxFlat.new()
 	panel_style.bg_color = Color(0.03, 0.045, 0.075, 0.92)
@@ -2464,19 +2446,19 @@ func build_evolution_panel() -> void:
 	# Asymmetric corners (sharp on one diagonal, rounded on the other) so the
 	# backdrop reads as a banner/shard shape rather than a plain rectangle.
 	panel_style.corner_radius_top_left = 6
-	panel_style.corner_radius_top_right = 30
+	panel_style.corner_radius_top_right = 9
 	panel_style.corner_radius_bottom_right = 6
-	panel_style.corner_radius_bottom_left = 30
+	panel_style.corner_radius_bottom_left = 9
 	panel_style.shadow_color = Color(0, 0, 0, 0.55)
 	panel_style.shadow_size = 10
-	panel.add_theme_stylebox_override("panel", panel_style)
+	panel.add_theme_stylebox_override("panel", _v08_metal_style(panel_style.bg_color, panel_style.border_color))
 	add_child(panel)
 
 	# A slim amber ribbon across the top carries the title, breaking up the
 	# box silhouette instead of just floating text on the same flat panel.
 	var ribbon := Panel.new()
 	ribbon.position = Vector2(6, 4)
-	ribbon.size = Vector2(224, 13)
+	ribbon.size = Vector2(200, 13)
 	var ribbon_style := StyleBoxFlat.new()
 	ribbon_style.bg_color = Color(1.0, 0.83, 0.4, 0.95)
 	ribbon_style.set_corner_radius_all(8)
@@ -2486,7 +2468,7 @@ func build_evolution_panel() -> void:
 	var label := Label.new()
 	label.text = "EVOLUTION PATH"
 	label.position = Vector2(0, -1)
-	label.size = Vector2(224, 14)
+	label.size = Vector2(200, 14)
 	label.horizontal_alignment = HORIZONTAL_ALIGNMENT_CENTER
 	label.add_theme_font_size_override("font_size", ui_font(9))
 	label.add_theme_color_override("font_color", Color(0.1, 0.08, 0.02))
@@ -2496,7 +2478,7 @@ func build_evolution_panel() -> void:
 	var hint := Label.new()
 	hint.text = "Drag a rune onto a follower"
 	hint.position = Vector2(6, 18)
-	hint.size = Vector2(224, 10)
+	hint.size = Vector2(200, 10)
 	hint.horizontal_alignment = HORIZONTAL_ALIGNMENT_CENTER
 	hint.add_theme_font_size_override("font_size", ui_font(7))
 	hint.add_theme_color_override("font_color", Color(0.55, 0.65, 0.78))
@@ -2508,7 +2490,7 @@ func build_evolution_panel() -> void:
 	# gives a single at-a-glance count of how many evolutions are left.
 	evolution_count_label = Label.new()
 	evolution_count_label.position = Vector2(6, 28)
-	evolution_count_label.size = Vector2(224, 12)
+	evolution_count_label.size = Vector2(200, 12)
 	evolution_count_label.horizontal_alignment = HORIZONTAL_ALIGNMENT_CENTER
 	evolution_count_label.add_theme_font_size_override("font_size", ui_font(10))
 	evolution_count_label.add_theme_color_override("font_color", Color(1.0, 0.83, 0.35))
@@ -2547,6 +2529,12 @@ func build_evolution_panel() -> void:
 		normal.shadow_color = Color(glow_color.r, glow_color.g, glow_color.b, 0.55)
 		normal.shadow_size = 4 + i
 		orb.add_theme_stylebox_override("normal", normal)
+		var unavailable := normal.duplicate() as StyleBoxFlat
+		unavailable.bg_color = tier_color.darkened(0.72)
+		unavailable.border_color = glow_color.darkened(0.4)
+		unavailable.shadow_size = 0
+		orb.add_theme_stylebox_override("disabled", unavailable)
+		orb.add_theme_color_override("font_disabled_color", Color("c4cbd5"))
 		var hover: StyleBoxFlat = normal.duplicate() as StyleBoxFlat
 		hover.bg_color = tier_color.lightened(0.22)
 		hover.border_color = Color(1.0, 0.95, 0.6)
@@ -2567,8 +2555,8 @@ func build_evolution_panel() -> void:
 		# unlabeled colored circles.
 		var tier_caption := Label.new()
 		tier_caption.text = EVOLUTION_TIER_NAMES[i]
-		tier_caption.position = orb.position + Vector2(-6, tier_size + 1)
-		tier_caption.size = Vector2(tier_size + 12, 10)
+		tier_caption.position = Vector2(orb.position.x - 3, orb.position.y + tier_size + 3)
+		tier_caption.size = Vector2(tier_size + 6, 12)
 		tier_caption.horizontal_alignment = HORIZONTAL_ALIGNMENT_CENTER
 		tier_caption.add_theme_font_size_override("font_size", ui_font(6))
 		tier_caption.add_theme_color_override("font_color", glow_color)
@@ -2717,6 +2705,8 @@ func evolve_follower(index: int, cost: int, player_side: bool) -> void:
 	if index < 0 or index >= board.size():
 		return
 	var follower: Dictionary = board[index]
+	if str(follower.get("ability", "")) == "dawn_sequence" and _wf_lyra_own_turn(player_side) < 4:
+		return
 	if bool(follower.get("evolved", false)):
 		if player_side:
 			status_label.text = "%s has already evolved." % str(follower.get("name", "Follower"))
@@ -2818,18 +2808,98 @@ func find_card_view_for_board_index(area: Control, board_index: int) -> CardView
 # show built around the card's own real artwork instead of procedural shapes.
 func play_evolution_animation(index: int, cost: int, player_side: bool) -> void:
 	var board: Array = player_board if player_side else enemy_board
-	var rarity := "Bronze"
-	if index >= 0 and index < board.size():
-		rarity = str(board[index].get("rarity", "Bronze"))
-	match rarity:
-		"Platinum":
-			await play_platinum_evolution_animation(index, cost, player_side)
-		"Legendary":
-			await play_legendary_evolution_animation(index, cost, player_side)
-		"Epic":
-			await play_epic_evolution_animation(index, cost, player_side)
-		_:
-			await play_standard_evolution_animation(index, cost, player_side)
+	if index < 0 or index >= board.size():
+		return
+	var tier: int = clampi(cost, 1, 4)
+	var card: Dictionary = board[index].duplicate(true)
+	card.erase("_ui_context")
+	var accent: Color = EVOLUTION_TIER_GLOWS[tier - 1]
+	var layer := Control.new()
+	layer.size = Vector2(1280, 720)
+	layer.z_index = 1200
+	layer.mouse_filter = Control.MOUSE_FILTER_IGNORE
+	add_child(layer)
+	var shade := ColorRect.new()
+	shade.size = layer.size
+	shade.color = Color(0.015, 0.025, 0.06, 0.82)
+	shade.mouse_filter = Control.MOUSE_FILTER_IGNORE
+	layer.add_child(shade)
+	var center := Vector2(640, 355)
+	var halo := TextureRect.new()
+	halo.expand_mode = TextureRect.EXPAND_IGNORE_SIZE
+	halo.texture = _make_radial_glow_tex(accent, 512, 512)
+	halo.size = Vector2(510, 510)
+	halo.position = center - halo.size * 0.5
+	halo.mouse_filter = Control.MOUSE_FILTER_IGNORE
+	halo.modulate.a = 0.55
+	layer.add_child(halo)
+	for j in range(tier + 1):
+		var ring := Panel.new()
+		var diameter: float = 240.0 + j * 52.0
+		ring.size = Vector2(diameter, diameter)
+		ring.position = center - ring.size * 0.5
+		ring.pivot_offset = ring.size * 0.5
+		ring.mouse_filter = Control.MOUSE_FILTER_IGNORE
+		var rs := StyleBoxFlat.new()
+		rs.bg_color = Color.TRANSPARENT
+		rs.border_color = Color(accent, 0.8)
+		rs.set_border_width_all(2)
+		rs.set_corner_radius_all(int(diameter * 0.5))
+		ring.add_theme_stylebox_override("panel", rs)
+		layer.add_child(ring)
+		ring.scale = Vector2(0.55, 0.55)
+		var rt := ring.create_tween().set_parallel(true)
+		rt.tween_property(ring, "scale", Vector2(1.35, 1.35), 0.85).set_delay(j * 0.08)
+		rt.tween_property(ring, "modulate:a", 0.0, 0.65).set_delay(0.25 + j * 0.08)
+	var preview := CardView.new()
+	preview.display_mode = CardView.DisplayMode.PREVIEW
+	preview.setup(card, index, false, false)
+	preview.mouse_filter = Control.MOUSE_FILTER_IGNORE
+	preview.pivot_offset = preview.size * 0.5
+	preview.position = center - preview.size * 0.5
+	preview.scale = Vector2(0.65, 0.65)
+	layer.add_child(preview)
+	var heading := Label.new()
+	heading.text = ["ASCEND I", "ASCEND II", "AWAKEN III", "TRANSCEND IV"][tier - 1]
+	heading.position = Vector2(240, 72)
+	heading.size = Vector2(800, 55)
+	heading.horizontal_alignment = HORIZONTAL_ALIGNMENT_CENTER
+	heading.add_theme_font_size_override("font_size", 38)
+	heading.add_theme_color_override("font_color", accent)
+	heading.mouse_filter = Control.MOUSE_FILTER_IGNORE
+	layer.add_child(heading)
+	var stats := Label.new()
+	stats.text = "%s   •   %s ATK / %s DEF" % [str(card.get("name", "Follower")), str(card.get("attack", 0)), str(card.get("health", 0))]
+	stats.position = Vector2(240, 590)
+	stats.size = Vector2(800, 42)
+	stats.horizontal_alignment = HORIZONTAL_ALIGNMENT_CENTER
+	stats.add_theme_font_size_override("font_size", 22)
+	stats.mouse_filter = Control.MOUSE_FILTER_IGNORE
+	layer.add_child(stats)
+	var rarity: String = str(card.get("rarity", "Bronze"))
+	var extra: int = 12 if rarity in ["Epic", "Legendary", "Platinum", "Signature Platinum"] else 0
+	for j in range(12 + tier * 8 + extra):
+		var spark := ColorRect.new()
+		spark.size = Vector2(4, 9)
+		spark.color = accent
+		spark.position = center
+		spark.mouse_filter = Control.MOUSE_FILTER_IGNORE
+		layer.add_child(spark)
+		var angle: float = TAU * float(j) / float(12 + tier * 8 + extra)
+		var st := spark.create_tween().set_parallel(true)
+		st.tween_property(spark, "position", center + Vector2.from_angle(angle) * (180.0 + tier * 28.0), 0.9)
+		st.tween_property(spark, "modulate:a", 0.0, 0.9)
+	play_sfx("evolve_cinematic")
+	var tw := layer.create_tween()
+	tw.tween_property(preview, "scale", Vector2(2.05, 2.05), 0.45).set_trans(Tween.TRANS_BACK).set_ease(Tween.EASE_OUT)
+	tw.tween_callback(_cinematic_evo_burst.bind(layer, center, accent, tier + 1, 24 + tier * 12))
+	tw.tween_property(preview, "scale", Vector2(2.25, 2.25), 0.16).set_trans(Tween.TRANS_EXPO).set_ease(Tween.EASE_OUT)
+	tw.tween_property(preview, "scale", Vector2(2.05, 2.05), 0.25)
+	tw.tween_interval(0.65 + tier * 0.22)
+	tw.tween_property(layer, "modulate:a", 0.0, 0.25)
+	await tw.finished
+	if is_instance_valid(layer):
+		layer.queue_free()
 
 ## Renders a soft radial glow circle as a Texture2D — real luminous light,
 ## not a colored rectangle. Uses 0-1 offset fractions in SVG so no % signs
@@ -3546,12 +3616,12 @@ func make_leader(label_text: String, pos: Vector2, player_side: bool) -> Button:
 	var name_label := Label.new()
 	name_label.name = "NameLabel"
 	name_label.text = label_text
-	name_label.position = Vector2(0, LH - 34)
+	name_label.position = Vector2(0, LH - 28 if player_side else LH - 48)
 	name_label.size = Vector2(LW, 28)
 	name_label.horizontal_alignment = HORIZONTAL_ALIGNMENT_CENTER
 	name_label.vertical_alignment = VERTICAL_ALIGNMENT_CENTER
 	name_label.text_overrun_behavior = TextServer.OVERRUN_TRIM_ELLIPSIS
-	name_label.add_theme_font_size_override("font_size", ui_font(11))
+	name_label.add_theme_font_size_override("font_size", ui_font(12 if player_side else 11))
 	name_label.add_theme_color_override("font_color", Color(1.0, 0.94, 0.70))
 	name_label.add_theme_color_override("font_shadow_color", Color(0.0, 0.0, 0.0, 0.96))
 	name_label.add_theme_constant_override("shadow_offset_x", 2)
@@ -3590,7 +3660,7 @@ func make_hp_label(pos: Vector2, accent: Color = Color(1.0, 0.66, 0.56)) -> Labe
 	label.add_theme_color_override("font_shadow_color", Color(0, 0, 0, 0.7))
 	label.add_theme_constant_override("shadow_offset_x", 1)
 	label.add_theme_constant_override("shadow_offset_y", 1)
-	var style := StyleBoxFlat.new(); style.bg_color = Color(0.42, 0.05, 0.08, 0.96); style.border_color = accent; style.set_border_width_all(2); style.set_corner_radius_all(18); style.shadow_color = Color(0, 0, 0, 0.6); style.shadow_size = 6; label.add_theme_stylebox_override("normal", style)
+	var style := StyleBoxFlat.new(); style.bg_color = Color(0.42, 0.05, 0.08, 0.96); style.border_color = Color("e5bd69"); style.set_border_width_all(2); style.set_corner_radius_all(6); style.shadow_color = Color(0, 0, 0, 0.6); style.shadow_size = 3; label.add_theme_stylebox_override("normal", _dawn_action_style(Color("421c24"), Color("d6ad65")))
 	return label
 
 
@@ -4222,7 +4292,7 @@ func _setup_tutorial_lesson() -> void:
 					var cour_ally := _tut_card("Frontline Fighter",2,3,3,"Courage","none","Your follower. After playing the amulet, select it and attack the enemy leader directly.","flame")
 					cour_ally["can_attack"] = true; cour_ally["summoned_turn"] = -1
 					player_board.append(cour_ally)
-					player_hand.append(_tut_card("Face It Head-On",2,0,0,"Courage","standing_ground","Amulet — Gain Progress whenever you attack the enemy leader directly. At 3 Progress, all allies gain permanent +1 Attack.","flame"))
+					player_hand.append(_tut_card("Courage Unbroken",2,0,0,"Courage","standing_ground","Amulet — Gain Progress whenever you attack the enemy leader directly. At 3 Progress, all allies gain permanent +1 Attack.","flame"))
 				"Serenity":
 					player_mana = 5; player_max_mana = 5
 					player_hand.append(_tut_card("Sanctuary of Serenity",2,0,0,"Serenity","sanctuary_serenity","Amulet — Whenever your leader's Defense is restored, permanently give an allied follower +1/+1.","shield"))
@@ -4304,7 +4374,7 @@ func _build_tutorial_overlay() -> void:
 func _build_zone_highlights() -> void:
 	# Zone data: [label, why, position, size, color]
 	var zones := [
-		["YOUR LEADER", "20 Defense — when it hits 0 you lose.", Vector2(1062, 335), Vector2(195, 185), Color(0.90, 0.22, 0.22)],
+		["YOUR LEADER", "20 Defense — when it hits 0 you lose.", Vector2(1062, 92), Vector2(195, 260), Color(0.90, 0.22, 0.22)],
 		["YOUR HAND", "Cards you can play this turn.", Vector2(150, 600), Vector2(880, 115), Color(0.22, 0.52, 0.90)],
 		["PLAY POINTS", "Spent to play cards. Grows by 1 each turn.", Vector2(1028, 548), Vector2(232, 100), Color(0.95, 0.78, 0.10)],
 		["BATTLEFIELD", "Where your followers fight.", Vector2(245, 365), Vector2(790, 165), Color(0.22, 0.72, 0.38)],
@@ -4380,7 +4450,7 @@ func _tutorial_opening_text() -> String:
 		4: return "You have 6 Play Points. Spells resolve immediately — play Step Study from your hand first."
 		5:
 			match selected_class:
-				"Courage": return "Play Face It Head-On from your hand, then select your follower and attack the enemy leader directly to earn your first Recovery Progress."
+				"Courage": return "Play Courage Unbroken from your hand, then select your follower and attack the enemy leader directly to earn your first Recovery Progress."
 				"Serenity": return "Play Sanctuary of Serenity first, then play Guiding Light — restoring your leader's Defense will trigger Sanctuary's ally buff."
 				"Purpose": return "Play Daily Progress (costs exactly 2 PP — all you have). Then click End Turn to trigger its first Progress."
 				_: return "You have a follower on the field. Click 'End Turn' — watch what the opponent does."
@@ -4412,9 +4482,9 @@ func _tutorial_complete() -> void:
 	# through complete_academy_lesson_once(). Only flag the battle_setup.cfg
 	# so menu.gd's _ready() can detect the return and advance exactly once.
 	var bs := ConfigFile.new()
-	bs.load("user://battle_setup.cfg")
+	bs.load(NetworkManager.scoped_state_path("battle_setup"))
 	bs.set_value("tutorial", "lesson_complete", true)
-	bs.save("user://battle_setup.cfg")
+	bs.save(NetworkManager.scoped_state_path("battle_setup"))
 	# Capture the SceneTree before the lambda so it doesn't need `self`
 	# to be valid when the timer fires — if the battle node is freed first,
 	# calling get_tree() through the implicit self would silently fail and
@@ -4446,7 +4516,7 @@ func _tutorial_on_card_played(card_data: Dictionary) -> void:
 			match selected_class:
 				"Courage":
 					if tutorial_step == 0 and is_amulet:
-						_tutorial_advance("Face It Head-On is on the board! Select your follower and click the enemy leader portrait to attack directly and earn Recovery Progress.")
+						_tutorial_advance("Courage Unbroken is on the board! Select your follower and click the enemy leader portrait to attack directly and earn Recovery Progress.")
 				"Serenity":
 					if tutorial_step == 0 and is_amulet:
 						_tutorial_advance("Sanctuary of Serenity is live. Now play Guiding Light to restore your leader's Defense and trigger Sanctuary's buff.")
@@ -4536,10 +4606,10 @@ func _tutorial_on_attack(target_index: int, _survived: bool, enemy_destroyed: bo
 				_tutorial_complete()
 		5:
 			# Courage only: a direct leader hit (target_index < 0) while
-			# Face It Head-On is on the board earns the first Progress counter.
+			# Courage Unbroken is on the board earns the first Progress counter.
 			if selected_class == "Courage" and tutorial_step == 1 and target_index < 0:
 				print("TUTORIAL[L5,Courage,S1]: leader hit → complete")
-				_tutorial_advance("Face It Head-On gained its first Recovery Progress! Attack the leader 3 times total to evolve it into Unbreakable Resolve. Lesson complete.")
+				_tutorial_advance("Courage Unbroken gained its first Recovery Progress! Attack the leader 3 times total to evolve it into Unbreakable Resolve. Lesson complete.")
 				await get_tree().create_timer(1.2).timeout
 				_tutorial_complete()
 
@@ -4584,7 +4654,7 @@ func _run_tutorial_enemy_turn() -> void:
 		safe_set_text(status_label, "Opponent passes — your turn.")
 		await get_tree().create_timer(0.4).timeout
 
-# main.gd and menu.gd share one profile file (user://journeys_dawn_profile.cfg).
+# main.gd and menu.gd share the active account profile file.
 # Several functions here only set a handful of keys before saving it straight
 # back (match rewards, class-training completion). ConfigFile.save() writes
 # out only what's currently loaded in memory, so if load() fails on a file
@@ -4598,8 +4668,8 @@ func _run_tutorial_enemy_turn() -> void:
 # defaults.
 func _load_shared_profile_cfg_for_partial_write() -> ConfigFile:
 	var cfg := ConfigFile.new()
-	var err := cfg.load("user://journeys_dawn_profile.cfg")
-	if err != OK and FileAccess.file_exists("user://journeys_dawn_profile.cfg"):
+	var err := cfg.load(NetworkManager.profile_path())
+	if err != OK and FileAccess.file_exists(NetworkManager.profile_path()):
 		return null
 	return cfg
 
@@ -4616,7 +4686,7 @@ func complete_class_training() -> void:
 	if not already_complete:
 		var gold := int(cfg.get_value("economy", "gold", 600))
 		cfg.set_value("economy", "gold", gold + 500)
-	cfg.save("user://journeys_dawn_profile.cfg")
+	cfg.save(NetworkManager.profile_path())
 
 func refresh_leader_hp_badge_colors() -> void:
 	if is_instance_valid(enemy_health_label):
@@ -4704,7 +4774,7 @@ func prepare_training_hand() -> void:
 		return
 	match training_class:
 		"Courage":
-			add_training_card_to_hand(_find_card_by_name(build_class_cards("Courage"), "Face It Head-On"))
+			add_training_card_to_hand(_find_card_by_name(build_class_cards("Courage"), "Courage Unbroken"))
 			add_training_card_to_hand(card("Training Rookie", 1, 2, 3, "Courage", "Training", "none", 0, "A sturdy follower for learning Resolve.", "flame", "jd-132"))
 			add_training_card_to_hand(card("Stand Your Ground", 2, 2, 4, "Courage", "Training", "guard", 0, "Protector. Survive combat to build Resolve.", "shield", "jd-133"))
 		"Hope":
@@ -5663,10 +5733,19 @@ func request_strategic_collapse_choice() -> int:
 	overlay.visible = false
 	return spell_choice_result
 
+# In solo play the counter advances on the human turn; in shared play it advances each half-turn.
+func _wf_lyra_own_turn(player_side: bool) -> int:
+	if online_mode or hotseat_mode:
+		return ceili(float(turn_number) / 2.0)
+	return turn_number + (1 if not player_side and not player_goes_first else 0)
+
 func resolve_on_play(unit: Dictionary, player_side: bool) -> void:
 	var ability := str(unit.get("ability", "")); var amount := int(unit.get("amount", 0))
 	if ability in ["walking_free", "rally_the_free", "hope_platinum", "serenity_platinum"]:
 		await play_signature_voice(str(unit.get("name", "")), player_side, false)
+		if ability != "hope_platinum":
+			await free_evolve_signature(unit, player_side)
+	if ability == "dawn_sequence" and _wf_lyra_own_turn(player_side) >= 6:
 		await free_evolve_signature(unit, player_side)
 	if ability == "heal_leader":
 		if player_side: player_health = min(STARTING_HEALTH, player_health + amount)
@@ -6920,12 +6999,12 @@ func record_recovery_challenge_win(winning_class: String) -> Dictionary:
 	else:
 		progress[winning_class] = count
 	cfg.set_value("challenge", "recovery_progress", progress)
-	cfg.save("user://journeys_dawn_profile.cfg")
+	cfg.save(NetworkManager.profile_path())
 	return result
 
 func award_pending_challenge() -> Dictionary:
 	var cfg := ConfigFile.new()
-	if cfg.load("user://journeys_dawn_profile.cfg") != OK:
+	if cfg.load(NetworkManager.profile_path()) != OK:
 		return {}
 	var reward := int(cfg.get_value("challenge", "pending_reward", 0))
 	var pack_reward := int(cfg.get_value("challenge", "pending_packs", 0))
@@ -6962,7 +7041,7 @@ func award_pending_challenge() -> Dictionary:
 	cfg.set_value("challenge", "pending_reward", 0)
 	cfg.set_value("challenge", "pending_packs", 0)
 	cfg.set_value("challenge", "story_stage", 0)
-	cfg.save("user://journeys_dawn_profile.cfg")
+	cfg.save(NetworkManager.profile_path())
 	var out := {"gold": reward, "packs": pack_reward}
 	if bonus_special != "":
 		out["special"] = bonus_special
@@ -6977,7 +7056,7 @@ func award_pending_trial() -> Dictionary:
 	# paid out on every win -- but The Sponsor's cosmetic + collection
 	# reward only unlocks the first time he's beaten.
 	var cfg := ConfigFile.new()
-	if cfg.load("user://journeys_dawn_profile.cfg") != OK:
+	if cfg.load(NetworkManager.profile_path()) != OK:
 		return {}
 	var opponent := str(cfg.get_value("trials", "pending_opponent", ""))
 	var tier := int(cfg.get_value("trials", "pending_tier", 0))
@@ -7004,7 +7083,7 @@ func award_pending_trial() -> Dictionary:
 		cfg.set_value("trials", "sponsor_defeated", true)
 	cfg.set_value("trials", "pending_opponent", "")
 	cfg.set_value("trials", "pending_tier", 0)
-	cfg.save("user://journeys_dawn_profile.cfg")
+	cfg.save(NetworkManager.profile_path())
 	var out := {"gold": gold_awarded}
 	if special != "":
 		out["special"] = special
@@ -7045,7 +7124,7 @@ func show_game_over(title_text: String, subtitle: String, player_won: bool, rewa
 	# z_index 4096 is Godot's actual CanvasItem maximum; anything higher
 	# silently fails and leaves it at 0 (behind the board UI).
 	game_over_layer = ColorRect.new()
-	game_over_layer.color = Color(0.0, 0.0, 0.0, 0.90)
+	game_over_layer.color = Color(0.015, 0.025, 0.045, 1.0)
 	game_over_layer.set_anchors_and_offsets_preset(Control.PRESET_FULL_RECT)
 	game_over_layer.mouse_filter = Control.MOUSE_FILTER_STOP
 	game_over_layer.z_index = 4096
@@ -7057,11 +7136,19 @@ func show_game_over(title_text: String, subtitle: String, player_won: bool, rewa
 	var has_rewards := not rewards.is_empty()
 
 	# ── LEFT SECTION: animated leader portrait ─────────────────────────────────
-	var port_w := 430.0; var port_h := 720.0
+	var result_bg := TextureRect.new()
+	result_bg.texture = _battlefield_texture_for_class(selected_class)
+	result_bg.expand_mode = TextureRect.EXPAND_IGNORE_SIZE
+	result_bg.stretch_mode = TextureRect.STRETCH_KEEP_ASPECT_COVERED
+	result_bg.size = Vector2(1280, 720)
+	result_bg.modulate = Color(0.40, 0.40, 0.48)
+	result_bg.mouse_filter = Control.MOUSE_FILTER_IGNORE
+	game_over_layer.add_child(result_bg)
+	var port_w := 490.0; var port_h := 720.0
 
 	# Soft left-side bg so the portrait has its own "stage"
 	var left_bg := ColorRect.new()
-	left_bg.color = Color(0.025, 0.035, 0.060, 0.55)
+	left_bg.color = Color(0, 0, 0, 0)
 	left_bg.position = Vector2.ZERO; left_bg.size = Vector2(port_w, port_h)
 	left_bg.mouse_filter = Control.MOUSE_FILTER_IGNORE
 	game_over_layer.add_child(left_bg)
@@ -7097,16 +7184,16 @@ func show_game_over(title_text: String, subtitle: String, player_won: bool, rewa
 
 	# LeaderView — full animated portrait
 	var lv := _LeaderView.new()
-	lv.position = Vector2(15, 60); lv.size = Vector2(400, 560)
+	lv.position = Vector2(5, 20); lv.size = Vector2(480, 620)
 	lv.mouse_filter = Control.MOUSE_FILTER_IGNORE; lv.z_index = 3
 	game_over_layer.add_child(lv)
-	lv.setup(selected_class, Vector2(400, 560))
+	lv.setup(selected_class, Vector2(480, 620))
 	lv.set_state(_LeaderView.State.VICTORY if player_won else _LeaderView.State.DEFEAT)
 
 	# Leader name under the portrait
 	var lname := Label.new()
 	lname.text = leader_name_for(selected_class)
-	lname.position = Vector2(15, 630); lname.size = Vector2(400, 30)
+	lname.position = Vector2(15, 620); lname.size = Vector2(460, 42)
 	lname.horizontal_alignment = HORIZONTAL_ALIGNMENT_CENTER
 	lname.add_theme_font_size_override("font_size", ui_font(20))
 	lname.add_theme_color_override("font_color", accent.lightened(0.30) if player_won else Color(0.70, 0.80, 1.0))
@@ -7121,15 +7208,18 @@ func show_game_over(title_text: String, subtitle: String, player_won: bool, rewa
 
 	# Thin vertical accent stripe at the seam
 	var stripe := ColorRect.new()
-	stripe.color = accent if player_won else Color(0.45, 0.58, 0.88)
+	stripe.color = Color.TRANSPARENT
 	stripe.position = Vector2(port_w, 0); stripe.size = Vector2(4, 720)
 	stripe.mouse_filter = Control.MOUSE_FILTER_IGNORE
 	game_over_layer.add_child(stripe)
 
 	# Dark panel behind the text
 	var right_bg := Panel.new()
-	right_bg.position = Vector2(panel_x, 0); right_bg.size = Vector2(panel_w, 720)
+	right_bg.position = Vector2(panel_x + 20, 36); right_bg.size = Vector2(panel_w - 40, 648)
 	var rbst := StyleBoxFlat.new(); rbst.bg_color = Color(0.022, 0.032, 0.055, 0.94)
+	rbst.border_color = Color("c5a15b")
+	rbst.set_border_width_all(2)
+	rbst.set_corner_radius_all(22)
 	right_bg.add_theme_stylebox_override("panel", rbst)
 	right_bg.mouse_filter = Control.MOUSE_FILTER_IGNORE
 	game_over_layer.add_child(right_bg)
@@ -7138,8 +7228,8 @@ func show_game_over(title_text: String, subtitle: String, player_won: bool, rewa
 
 	# Badge — large icon above the title
 	var badge := Label.new()
-	badge.text = "★" if player_won else "↻"
-	badge.position = Vector2(cx, 80); badge.size = Vector2(cw, 110)
+	badge.text = "❖" if player_won else "◇"
+	badge.position = Vector2(cx, 48); badge.size = Vector2(cw, 100)
 	badge.horizontal_alignment = HORIZONTAL_ALIGNMENT_CENTER
 	badge.add_theme_font_size_override("font_size", ui_font(96))
 	badge.add_theme_color_override("font_color", gold if player_won else Color(0.60, 0.76, 1.0))
@@ -7152,13 +7242,13 @@ func show_game_over(title_text: String, subtitle: String, player_won: bool, rewa
 	# Title ("VICTORY" / "YOU LOSE")
 	var title_lbl := Label.new()
 	title_lbl.text = title_text
-	title_lbl.position = Vector2(cx, 185)
+	title_lbl.position = Vector2(cx, 145)
 	title_lbl.size = Vector2(cw, 105)
 	title_lbl.horizontal_alignment = HORIZONTAL_ALIGNMENT_CENTER
 	title_lbl.vertical_alignment = VERTICAL_ALIGNMENT_CENTER
 	title_lbl.pivot_offset = title_lbl.size * 0.5
 
-	title_lbl.add_theme_font_size_override("font_size", ui_font(88))
+	title_lbl.add_theme_font_size_override("font_size", ui_font(72))
 	title_lbl.add_theme_color_override(
 		"font_color",
 		gold if player_won else Color(0.78, 0.88, 1.0)
@@ -7186,7 +7276,7 @@ func show_game_over(title_text: String, subtitle: String, player_won: bool, rewa
 		# Subtitle / recovery quote
 	var sub_lbl := Label.new()
 	sub_lbl.text = subtitle
-	sub_lbl.position = Vector2(cx, 292); sub_lbl.size = Vector2(cw, 56)
+	sub_lbl.position = Vector2(cx, 250); sub_lbl.size = Vector2(cw, 56)
 	sub_lbl.horizontal_alignment = HORIZONTAL_ALIGNMENT_CENTER
 	sub_lbl.autowrap_mode = TextServer.AUTOWRAP_WORD_SMART
 	sub_lbl.add_theme_font_size_override("font_size", ui_font(22))
@@ -7197,12 +7287,12 @@ func show_game_over(title_text: String, subtitle: String, player_won: bool, rewa
 	# Separator line
 	var sep := ColorRect.new()
 	sep.color = Color(accent.r, accent.g, accent.b, 0.35) if player_won else Color(0.45, 0.58, 0.88, 0.35)
-	sep.position = Vector2(cx, 358); sep.size = Vector2(cw, 2)
+	sep.position = Vector2(cx, 316); sep.size = Vector2(cw, 2)
 	sep.mouse_filter = Control.MOUSE_FILTER_IGNORE
 	game_over_layer.add_child(sep)
 
 	# Rewards section (only when rewards were actually granted)
-	var btn_y := 384.0
+	var btn_y := 350.0
 	if has_rewards:
 		var rp := PanelContainer.new()
 		rp.position = Vector2(cx, btn_y); rp.size = Vector2(cw, 0)  # size set by content
@@ -7230,10 +7320,10 @@ func show_game_over(title_text: String, subtitle: String, player_won: bool, rewa
 			rlbl.add_theme_font_size_override("font_size", ui_font(18))
 			rlbl.add_theme_color_override("font_color", Color(1.0, 0.90, 0.55) if player_won else Color(0.84, 0.90, 1.0))
 			rbox.add_child(rlbl)
-		btn_y += 90.0 + rewards.size() * 26.0
+		btn_y = 510.0
 
 	# ── Buttons ────────────────────────────────────────────────────────────────
-	var btn_w := cw - 80.0; var btn_h := 66.0; var btn_x := cx + 40.0
+	var btn_w := cw - 80.0; var btn_h := 56.0; var btn_x := cx + 40.0
 
 	var play_btn := Button.new()
 	play_btn.text = "PLAY AGAIN"
@@ -7269,6 +7359,11 @@ func show_game_over(title_text: String, subtitle: String, player_won: bool, rewa
 	menu_btn.add_theme_color_override("font_color", accent.lightened(0.20) if player_won else Color(0.75, 0.85, 1.0))
 	menu_btn.pressed.connect(_return_to_main_menu)
 	game_over_layer.add_child(menu_btn)
+	_cinematic_button_style(play_btn)
+	_cinematic_button_style(menu_btn)
+	for result_button in [play_btn, menu_btn]:
+		result_button.add_theme_color_override("font_hover_color", Color("fff0c5"))
+		result_button.add_theme_color_override("font_pressed_color", Color("fff0c5"))
 
 	# Sparkle burst on victory — parented to game_over_layer so it lives above the board
 	if player_won:
@@ -7276,7 +7371,7 @@ func show_game_over(title_text: String, subtitle: String, player_won: bool, rewa
 			[gold, Color.WHITE, accent.lightened(0.35)], game_over_layer, 135.0)
 
 	# Cinematic fade-in
-	var fade := create_tween()
+	var fade := create_tween().bind_node(game_over_layer)
 	fade.tween_property(game_over_layer, "modulate:a", 1.0, 0.32)
 
 func _restart_after_match() -> void:
@@ -7294,7 +7389,7 @@ func _return_to_main_menu() -> void:
 	# Signal menu.gd to skip the login screen and go straight to Home.
 	var _nav := ConfigFile.new()
 	_nav.set_value("nav", "return_from_battle", true)
-	_nav.save("user://nav.cfg")
+	_nav.save(NetworkManager.scoped_state_path("nav"))
 	var err := get_tree().change_scene_to_file("res://main.tscn")
 	if err != OK:
 		push_error("Could not return to main menu: %s" % err)
@@ -7656,24 +7751,15 @@ func refresh_ui(animate_new: bool = false, new_index: int = -1, new_player_side:
 	safe_set_text(mana_label, "%d / %d" % [player_mana, player_max_mana])
 	for i in range(pp_pips.size()):
 		var pip: Panel = pp_pips[i]
-		var pst := StyleBoxFlat.new()
-		pst.set_corner_radius_all(9)
-		if i < player_mana:
-			pst.bg_color    = Color(0.20, 0.76, 1.0)
-			pst.shadow_color = Color(0.10, 0.72, 1.0, 0.70)
-			pst.shadow_size  = 8
-			pst.border_color = Color(0.55, 0.95, 1.0, 0.80)
-			pst.set_border_width_all(1)
-		elif i < player_max_mana:
-			pst.bg_color    = Color(0.07, 0.20, 0.32)
-			pst.border_color = Color(0.18, 0.42, 0.60, 0.55)
-			pst.set_border_width_all(1)
-			pst.shadow_size  = 0
-		else:
-			pst.bg_color    = Color(0.03, 0.05, 0.08)
-			pst.shadow_size  = 0
-		pip.add_theme_stylebox_override("panel", pst)
-	safe_set_text(turn_label, "TURN %d" % turn_number)
+		pip.visible = i < MAX_MANA
+		pip.add_theme_stylebox_override("panel", StyleBoxEmpty.new())
+		var gem := pip.get_node("Crystal") as Polygon2D
+		var facet := gem.get_node("Facet") as Polygon2D
+		gem.color = Color("36cfff") if i < player_mana else (Color("52768a") if i < player_max_mana else Color("202c39"))
+		facet.color = Color("e3faff") if i < player_mana else (Color("9bb0bd") if i < player_max_mana else Color("354354"))
+	safe_set_text(turn_label, "TURN %d  •  %s" % [turn_number, ("YOUR TURN" if player_turn_active else "OPPONENT’S TURN")])
+	if is_instance_valid(turn_label):
+		turn_label.add_theme_color_override("font_color", Color("fff0b5") if player_turn_active else Color("dce9ff"))
 	safe_set_text(hand_count_label, "HAND  %d/%d" % [player_hand.size(), MAX_HAND])
 	safe_set_text(_player_deck_count_label, "DECK  %d" % player_deck.size())
 	var evolutions_left := 0
@@ -7681,7 +7767,7 @@ func refresh_ui(animate_new: bool = false, new_index: int = -1, new_player_side:
 		if not used:
 			evolutions_left += 1
 	safe_set_text(evolution_count_label, "%d/%d EVOLUTIONS LEFT" % [evolutions_left, player_evolutions_used.size()])
-	safe_set_text(momentum_button, "MOMENTUM\n%d CHARGE%s" % [player_momentum, "" if player_momentum == 1 else "S"])
+	safe_set_text(momentum_button, "⚡ MOMENTUM  ·  %d CHARGE%s" % [player_momentum, "" if player_momentum == 1 else "S"])
 	safe_set_disabled(momentum_button, not player_turn_active or momentum_used_this_turn or player_momentum <= 0 or busy or game_over)
 	safe_set_text(momentum_label, "Opponent Momentum: %d" % enemy_momentum)
 	if is_instance_valid(momentum_button):
@@ -7709,11 +7795,12 @@ func refresh_ui(animate_new: bool = false, new_index: int = -1, new_player_side:
 			evolution_button.scale = Vector2.ONE
 		else:
 			evolution_button.text = "%s\n%d" % ["★".repeat(i + 1), i + 1]
-			evolution_button.modulate = Color.WHITE if not evolution_button.disabled else Color(0.62, 0.65, 0.7, 0.55)
+			evolution_button.modulate = Color.WHITE if not evolution_button.disabled else Color(0.85, 0.85, 0.85, 1.0)
 	rebuild_hand(); rebuild_enemy_hand()
 	rebuild_board(player_board_area, player_board, true, animate_new and new_player_side, new_index)
 	rebuild_board(enemy_board_area, enemy_board, false, animate_new and not new_player_side, new_index)
-	# Amulets now render inline in rebuild_board — no separate amulet row needed.
+	rebuild_amulet_row(enemy_amulet_area, enemy_board, false)
+	rebuild_amulet_row(player_amulet_area, player_board, true)
 
 func rebuild_hand() -> void:
 	clear_children(player_hand_area)
@@ -8064,24 +8151,22 @@ func rebuild_board(area: Control, board: Array, player_side: bool, animate_new: 
 	clear_children(area)
 	var gap: float = 18.0
 	var available_width: float = maxf(1.0, area.size.x - 12.0)
-	var slots: int = maxi(5, board.size())
+	var slots: int = maxi(5, follower_count(board))
 	var width_scale: float = (available_width - float(slots - 1) * gap) / (float(slots) * 142.0)
-	var visual_scale: float = maxf(0.1, minf(0.70, minf(width_scale, area.size.y / 186.0)))
+	var visual_scale: float = minf(0.70, minf(width_scale, area.size.y / 186.0))
 	var card_w: float = 142.0 * visual_scale
-	# All board entries (followers AND amulets) share the same layout row.
-	# Amulets occupy a slot visually identical in size to a follower card.
-	var total: float = float(board.size()) * card_w + float(maxi(0, board.size() - 1)) * gap
-	var start_x: float = (area.size.x - total) * 0.5
+	var start_x: float = (area.size.x - (float(slots) * card_w + float(slots - 1) * gap)) * 0.5
+	for j in range(slots):
+		var empty := _phase3_panel(area, Vector2(start_x + j * (card_w + gap), 0), Vector2(card_w, 186 * visual_scale), Color(0.055, 0.085, 0.13, 0.65), Color("9a8050"))
+		empty.mouse_filter = Control.MOUSE_FILTER_IGNORE
+	var visual_index: int = 0
 	for i in range(board.size()):
 		var entry: Dictionary = board[i]
-		var slot_x: float = start_x + i * (card_w + gap)
 		if bool(entry.get("is_amulet", false)):
-			var amulet_slot := _make_board_amulet_slot(entry, i, player_side)
-			amulet_slot.scale = Vector2(visual_scale, visual_scale)
-			amulet_slot.position = Vector2(slot_x, 0)
-			amulet_slot.z_index = 10 + i
-			area.add_child(amulet_slot)
-		else:
+			continue
+		var slot_x: float = start_x + visual_index * (card_w + gap)
+		visual_index += 1
+		if not bool(entry.get("is_amulet", false)):
 			var view := CardView.new()
 			var inspect_card: Dictionary = entry.duplicate(true)
 			inspect_card["_ui_context"] = "player_board" if player_side else "enemy_board"
@@ -8166,10 +8251,14 @@ func _make_board_amulet_slot(am: Dictionary, board_index: int, player_side: bool
 	# Name
 	var name_lbl := Label.new()
 	name_lbl.text = str(am.get("name", "Amulet"))
-	name_lbl.position = Vector2(6, 116); name_lbl.size = Vector2(130, 16)
+	name_lbl.position = Vector2(6, 113); name_lbl.size = Vector2(130, 30)
+	name_lbl.clip_text = true
+	name_lbl.autowrap_mode = TextServer.AUTOWRAP_WORD_SMART
+	name_lbl.max_lines_visible = 2
+	name_lbl.vertical_alignment = VERTICAL_ALIGNMENT_CENTER
 	name_lbl.horizontal_alignment = HORIZONTAL_ALIGNMENT_CENTER
 	name_lbl.text_overrun_behavior = TextServer.OVERRUN_TRIM_ELLIPSIS
-	name_lbl.add_theme_font_size_override("font_size", ui_font(11))
+	name_lbl.add_theme_font_size_override("font_size", 10 if name_lbl.text.length() > 22 else 11)
 	name_lbl.add_theme_color_override("font_color", Color(0.96, 0.96, 1.0))
 	name_lbl.mouse_filter = Control.MOUSE_FILTER_IGNORE
 	slot.add_child(name_lbl)
@@ -8177,7 +8266,7 @@ func _make_board_amulet_slot(am: Dictionary, board_index: int, player_side: bool
 	# AMULET tag in accent colour
 	var tag := Label.new()
 	tag.text = "✦  AMULET  ✦"
-	tag.position = Vector2(6, 134); tag.size = Vector2(130, 14)
+	tag.position = Vector2(6, 143); tag.size = Vector2(130, 12)
 	tag.horizontal_alignment = HORIZONTAL_ALIGNMENT_CENTER
 	tag.add_theme_font_size_override("font_size", ui_font(8))
 	tag.add_theme_color_override("font_color", accent.lightened(0.25))
@@ -8193,7 +8282,7 @@ func _make_board_amulet_slot(am: Dictionary, board_index: int, player_side: bool
 						   (player_courage_recovery_evolved if player_side else enemy_courage_recovery_evolved) or \
 						   (player_hope_recovery_evolved if player_side else enemy_hope_recovery_evolved)
 		var dot_row := HBoxContainer.new()
-		dot_row.position = Vector2(6, 152); dot_row.size = Vector2(130, 16)
+		dot_row.position = Vector2(6, 160); dot_row.size = Vector2(130, 16)
 		dot_row.alignment = BoxContainer.ALIGNMENT_CENTER
 		dot_row.mouse_filter = Control.MOUSE_FILTER_IGNORE
 		slot.add_child(dot_row)
@@ -8219,7 +8308,7 @@ func _make_board_amulet_slot(am: Dictionary, board_index: int, player_side: bool
 		var eff := str(am.get("display_text", am.get("text", "")))
 		if eff.begins_with("Amulet —"): eff = eff.substr(9).strip_edges()
 		var eff_lbl := Label.new()
-		eff_lbl.text = eff; eff_lbl.position = Vector2(6, 150); eff_lbl.size = Vector2(130, 30)
+		eff_lbl.text = "Inspect ability"; eff_lbl.position = Vector2(6, 158); eff_lbl.size = Vector2(130, 20)
 		eff_lbl.add_theme_font_size_override("font_size", ui_font(8))
 		eff_lbl.add_theme_color_override("font_color", Color(0.70, 0.75, 0.85))
 		eff_lbl.autowrap_mode = TextServer.AUTOWRAP_WORD_SMART
@@ -8252,129 +8341,56 @@ func rebuild_amulet_row(area: Control, board: Array, player_side: bool) -> void:
 	if not is_instance_valid(area):
 		return
 	clear_children(area)
-	var amulets: Array = []
+	_phase3_panel(area, Vector2.ZERO, area.size, Color("151c30"), Color("89744c"))
+	_phase3_label(area, "YOUR AMULETS" if player_side else "ENEMY AMULETS", Vector2(5, 0), Vector2(136, 55), 11, Color("e9d6a3"))
+	var indices: Array[int] = []
 	for i in range(board.size()):
 		if bool(board[i].get("is_amulet", false)):
-			amulets.append(board[i])
-	var slot_width := 168.0
-	# Progress counters shared across all progress-type amulets on this side
-	var prog_now: int = player_progress_counters if player_side else enemy_progress_counters
-	for slot in range(3):
-		var holder := Panel.new()
-		holder.position = Vector2(slot * 182.0, 2)
-		holder.size = Vector2(slot_width, 88)
-		area.add_child(holder)
-		if slot < amulets.size():
-			var am: Dictionary = amulets[slot]
-			var accent := class_accent_color(str(am.get("faction", am.get("class", ""))))
-			var st := StyleBoxFlat.new()
-			st.bg_color = Color(0.04, 0.06, 0.10, 0.94)
-			st.border_color = accent
-			st.set_border_width_all(2)
-			st.set_corner_radius_all(10)
-			st.shadow_color = Color(0, 0, 0, 0.45)
-			st.shadow_size = 5
-			holder.add_theme_stylebox_override("panel", st)
+			indices.append(i)
+	var count: int = maxi(5, indices.size())
+	var width: float = minf(120.0, 630.0 / float(count) - 4.0)
+	for j in range(count):
+		var pos := Vector2(148 + j * (width + 4), 4)
+		var tile := _phase3_panel(area, pos, Vector2(width, 47), Color(0.10, 0.12, 0.19, 0.82), Color("8b789c"))
+		if j >= indices.size():
+			_phase3_label(tile, "◇", Vector2.ZERO, tile.size, 18, Color("9c92ab"))
+			continue
+		var am: Dictionary = board[indices[j]]
+		tile.mouse_filter = Control.MOUSE_FILTER_PASS
+		var button := Button.new()
+		button.position = Vector2.ZERO
+		button.size = tile.size
+		button.tooltip_text = str(am.get("name", "Amulet"))
+		button.add_theme_stylebox_override("normal", StyleBoxEmpty.new())
+		button.add_theme_stylebox_override("hover", StyleBoxEmpty.new())
+		button.add_theme_stylebox_override("pressed", StyleBoxEmpty.new())
+		tile.add_child(button)
+		var art := TextureRect.new()
+		art.texture = CardArt.resolve(am)
+		art.expand_mode = TextureRect.EXPAND_IGNORE_SIZE
+		art.stretch_mode = TextureRect.STRETCH_KEEP_ASPECT_COVERED
+		art.position = Vector2(3, 3)
+		art.size = Vector2(minf(40, width * 0.35), 41)
+		art.mouse_filter = Control.MOUSE_FILTER_IGNORE
+		button.add_child(art)
+		tile.clip_contents = true
+		button.clip_contents = true
+		var label := Label.new()
+		label.clip_text = true
+		label.autowrap_mode = TextServer.AUTOWRAP_WORD_SMART
+		label.max_lines_visible = 2
+		label.text_overrun_behavior = TextServer.OVERRUN_TRIM_ELLIPSIS
+		label.horizontal_alignment = HORIZONTAL_ALIGNMENT_CENTER
+		label.vertical_alignment = VERTICAL_ALIGNMENT_CENTER
+		label.mouse_filter = Control.MOUSE_FILTER_IGNORE
+		label.add_theme_font_size_override("font_size", 10)
+		label.add_theme_color_override("font_color", Color.WHITE)
+		label.text = str(am.get("name", "Amulet"))
+		button.add_child(label)
+		label.position = Vector2(art.size.x + 6, 3)
+		label.size = Vector2(maxf(1, width - art.size.x - 12), 41)
+		button.pressed.connect(func(): show_card_details(am.duplicate(true)))
 
-			# Left accent stripe
-			var accent_bar := ColorRect.new()
-			accent_bar.position = Vector2(0, 0); accent_bar.size = Vector2(4, 88)
-			accent_bar.color = accent; accent_bar.mouse_filter = Control.MOUSE_FILTER_IGNORE
-			holder.add_child(accent_bar)
-
-			# Name
-			var name_label := Label.new()
-			name_label.text = str(am.get("name", "Amulet"))
-			name_label.position = Vector2(10, 4)
-			name_label.size = Vector2(slot_width - 18, 20)
-			name_label.text_overrun_behavior = TextServer.OVERRUN_TRIM_ELLIPSIS
-			name_label.add_theme_font_size_override("font_size", ui_font(12))
-			name_label.add_theme_color_override("font_color", Color(0.96, 0.96, 0.98))
-			name_label.mouse_filter = Control.MOUSE_FILTER_IGNORE
-			holder.add_child(name_label)
-
-			# Effect text — always visible, small, truncated to 2 lines
-			var eff_text := str(am.get("display_text", am.get("text", "")))
-			# Strip "Amulet — " prefix to save space
-			if eff_text.begins_with("Amulet —"):
-				eff_text = eff_text.substr(9).strip_edges()
-			var eff_lbl := Label.new()
-			eff_lbl.text = eff_text
-			eff_lbl.position = Vector2(10, 26)
-			eff_lbl.size = Vector2(slot_width - 18, 34)
-			eff_lbl.add_theme_font_size_override("font_size", ui_font(9))
-			eff_lbl.add_theme_color_override("font_color", Color(0.76, 0.80, 0.88))
-			eff_lbl.autowrap_mode = TextServer.AUTOWRAP_WORD_SMART
-			eff_lbl.max_lines_visible = 2
-			eff_lbl.mouse_filter = Control.MOUSE_FILTER_IGNORE
-			holder.add_child(eff_lbl)
-
-			# Progress dots — only for progress-tracking amulets
-			var ability := str(am.get("ability", ""))
-			var is_progress_amulet := ability in ["daily_progress", "standing_ground", "second_chances"]
-			if is_progress_amulet:
-				# Milestone is 3; phase 2 is 6
-				var prog_max := 6
-				var prog_phase2 := (player_life_rebuilt if player_side else enemy_life_rebuilt) or \
-								   (player_courage_recovery_evolved if player_side else enemy_courage_recovery_evolved) or \
-								   (player_hope_recovery_evolved if player_side else enemy_hope_recovery_evolved)
-				var dot_row := HBoxContainer.new()
-				dot_row.position = Vector2(10, 64)
-				dot_row.size = Vector2(slot_width - 18, 18)
-				dot_row.mouse_filter = Control.MOUSE_FILTER_IGNORE
-				holder.add_child(dot_row)
-				for d in range(prog_max):
-					var dot := Label.new()
-					dot.text = "●" if d < prog_now else "○"
-					dot.add_theme_font_size_override("font_size", ui_font(10))
-					var dot_col: Color
-					if d < prog_now:
-						dot_col = Color(1.0, 0.84, 0.28) if d < 3 else Color(0.50, 0.95, 1.0)
-					else:
-						dot_col = Color(0.42, 0.46, 0.52)
-					dot.add_theme_color_override("font_color", dot_col)
-					dot.mouse_filter = Control.MOUSE_FILTER_IGNORE
-					if d == 2:   # milestone marker after 3rd dot
-						var sep := Label.new()
-						sep.text = " ★ "
-						sep.add_theme_font_size_override("font_size", ui_font(9))
-						sep.add_theme_color_override("font_color", Color(0.78, 0.62, 0.28))
-						sep.mouse_filter = Control.MOUSE_FILTER_IGNORE
-						dot_row.add_child(dot)
-						dot_row.add_child(sep)
-						continue
-					dot_row.add_child(dot)
-			else:
-				# Non-progress amulet: just show AMULET tag
-				var tag := Label.new()
-				tag.text = "AMULET"
-				tag.position = Vector2(10, 68)
-				tag.size = Vector2(slot_width - 18, 14)
-				tag.add_theme_font_size_override("font_size", ui_font(8))
-				tag.add_theme_color_override("font_color", accent.lightened(0.30))
-				tag.mouse_filter = Control.MOUSE_FILTER_IGNORE
-				holder.add_child(tag)
-
-			# Tap to reveal full-text tooltip (still available for long descriptions)
-			var effect_text := str(am.get("display_text", am.get("text", "")))
-			var amulet_name_str := str(am.get("name", "Amulet"))
-			var accent_cap := accent
-			if not effect_text.is_empty():
-				holder.mouse_filter = Control.MOUSE_FILTER_STOP
-				holder.gui_input.connect(func(ev: InputEvent):
-					var pressed := false
-					if ev is InputEventMouseButton and (ev as InputEventMouseButton).button_index == MOUSE_BUTTON_LEFT:
-						pressed = (ev as InputEventMouseButton).pressed
-					elif ev is InputEventScreenTouch:
-						pressed = (ev as InputEventScreenTouch).pressed
-					if pressed:
-						_show_amulet_tooltip(holder, amulet_name_str, effect_text, accent_cap)
-				)
-		else:
-			holder.visible = false
-
-## Five emote buttons in a horizontal strip below the PP panel (player side only).
-## Labels: HI / THX / GG / !! / ... — each fires the matching bark category.
 func build_emote_buttons() -> void:
 	var emotes := [
 		{"label": "HI",  "cat": "emote_hello"},
@@ -8384,7 +8400,7 @@ func build_emote_buttons() -> void:
 		{"label": "...", "cat": "emote_thinking"},
 	]
 	var strip := Panel.new()
-	strip.position = Vector2(1028, 654)
+	strip.position = Vector2(1028, 670)
 	strip.size     = Vector2(242, 36)
 	strip.z_index  = 250
 	var ss := StyleBoxFlat.new()
@@ -8395,7 +8411,7 @@ func build_emote_buttons() -> void:
 	strip.add_theme_stylebox_override("panel", ss)
 	add_child(strip)
 
-	var btn_w := 44.0
+	var btn_w := 42.0
 	var btn_h := 26.0
 	var pad_x := 5.0
 	var pad_y := 5.0
@@ -8403,6 +8419,7 @@ func build_emote_buttons() -> void:
 		var edata: Dictionary = emotes[i]
 		var btn := Button.new()
 		btn.text = str(edata["label"])
+		btn.tooltip_text = ["Say hello", "Say thanks", "Good game", "Challenge", "Thinking"][i]
 		btn.position = Vector2(pad_x + i * (btn_w + 4.0), pad_y)
 		btn.size = Vector2(btn_w, btn_h)
 		btn.z_index = 251
@@ -8600,3 +8617,130 @@ func battlefield_svg() -> String:
     <text x='640' y='690' text-anchor='middle' fill='%s' opacity='.34' font-size='16' font-family='sans-serif' font-weight='bold' letter-spacing='4'>ONE DAY AT A TIME</text>
     <text x='640' y='710' text-anchor='middle' fill='%s' opacity='.22' font-size='16' font-family='sans-serif' font-weight='bold'>%s ARENA</text>
 	</svg>""" % [sky_top, sky_mid, glow, glow, floor_a, floor_a, floor_b, scenery, accent, accent, glow, accent, glow, accent, glow, accent, accent, class_title]
+
+# Cinematic decorative underlay: no input interception or game state.
+func _cinematic_arena_trim() -> void:
+	var trim := TextureRect.new()
+	trim.expand_mode = TextureRect.EXPAND_IGNORE_SIZE
+	trim.stretch_mode = TextureRect.STRETCH_SCALE
+	trim.size = Vector2(1280, 720)
+	trim.mouse_filter = Control.MOUSE_FILTER_IGNORE
+	trim.queue_free()
+	_phase3_panel(self, Vector2(5, 58), Vector2(224, 292), Color(0.04, 0.08, 0.15, 0.82), Color("c5a15b"))
+	_phase3_panel(self, Vector2(1040, 62), Vector2(228, 583), Color(0.035, 0.055, 0.095, 0.96), Color("c5a15b"))
+
+	_phase3_panel(self, Vector2(190, 538), Vector2(840, 174), Color(0.04, 0.08, 0.15, 0.82), Color("c5a15b"))
+
+func _cinematic_button_style(button: Button) -> void:
+	for state in ["normal", "hover", "pressed", "disabled"]:
+		var style := StyleBoxFlat.new()
+		style.bg_color = Color("102b4a") if state == "normal" else Color("21496c")
+		if state == "disabled":
+			style.bg_color = Color("202731")
+		style.border_color = Color("d9b66c") if state != "disabled" else Color("71664f")
+		style.set_border_width_all(2)
+		style.set_corner_radius_all(8)
+		style.shadow_color = Color(0.0, 0.0, 0.0, 0.7)
+		style.shadow_size = 5
+		button.add_theme_stylebox_override(state, _dawn_action_style(style.bg_color, style.border_color))
+	button.add_theme_color_override("font_color", Color("fff0c5"))
+
+func _phase3_panel(parent: Control, pos: Vector2, dimensions: Vector2, bg: Color, edge: Color) -> Panel:
+	var panel := Panel.new()
+	panel.position = pos
+	panel.size = dimensions
+	panel.mouse_filter = Control.MOUSE_FILTER_IGNORE
+	var style := StyleBoxFlat.new()
+	style.bg_color = bg
+	style.border_color = edge
+	style.set_border_width_all(2)
+	style.set_corner_radius_all(9)
+	panel.add_theme_stylebox_override("panel", _v08_metal_style(bg, edge))
+	parent.add_child(panel)
+	return panel
+
+func _phase3_label(parent: Control, value: String, pos: Vector2, dimensions: Vector2, font_size: int, tint: Color) -> Label:
+	var label := Label.new()
+	label.text = value
+	label.position = pos
+	label.size = dimensions
+	label.horizontal_alignment = HORIZONTAL_ALIGNMENT_CENTER
+	label.vertical_alignment = VERTICAL_ALIGNMENT_CENTER
+	label.add_theme_font_size_override("font_size", ui_font(font_size))
+	label.add_theme_color_override("font_color", tint)
+	label.mouse_filter = Control.MOUSE_FILTER_IGNORE
+	parent.add_child(label)
+	return label
+
+# V08: cached, scalable engraved metal texture; no external assets required.
+var _v08_frame_cache: Dictionary = {}
+func _v08_metal_style(bg: Color, edge: Color) -> StyleBoxTexture:
+	var key := bg.to_html() + edge.to_html()
+	if not _v08_frame_cache.has(key):
+		var svg := """<svg xmlns="http://www.w3.org/2000/svg" width="96" height="96" viewBox="0 0 96 96">
+		<defs><linearGradient id="gold" x1="0" y1="0" x2="1" y2="1"><stop stop-color="#795023"/><stop offset=".23" stop-color="#f3cf80"/><stop offset=".48" stop-color="#a87936"/><stop offset=".72" stop-color="#e4b969"/><stop offset="1" stop-color="#61401e"/></linearGradient><linearGradient id="navy" x1="0" y1="0" x2="0" y2="1"><stop stop-color="#172c48"/><stop offset=".48" stop-color="#0c192c"/><stop offset="1" stop-color="#080f1d"/></linearGradient></defs>
+		<rect x="1" y="1" width="94" height="94" rx="6" fill="url(#navy)" fill-opacity="%s" stroke="#392919" stroke-width="1.5"/>
+		<rect x="2.5" y="2.5" width="91" height="91" rx="5" fill="none" stroke="url(#gold)" stroke-width="1.6"/>
+		<rect x="5.5" y="5.5" width="85" height="85" rx="3" fill="none" stroke="#%s" stroke-opacity=".48" stroke-width=".7"/>
+		<g fill="none" stroke="#e3b86c" stroke-width=".65" opacity=".9"><path d="M5 13Q5 5 13 5M7 12Q12 12 12 7M83 5Q91 5 91 13M84 7Q84 12 89 12M5 83Q5 91 13 91M7 84Q12 84 12 89M83 91Q91 91 91 83M84 89Q84 84 89 84"/></g>
+		</svg>""" % [str(bg.a), edge.to_html(false)]
+		var image := Image.new()
+		image.load_svg_from_string(svg)
+		_v08_frame_cache[key] = ImageTexture.create_from_image(image)
+	var style := StyleBoxTexture.new()
+	style.texture = _v08_frame_cache[key] as Texture2D
+	for side in [SIDE_LEFT, SIDE_TOP, SIDE_RIGHT, SIDE_BOTTOM]:
+		style.set_texture_margin(side, 14.0)
+		style.set_content_margin(side, 0.0)
+	return style
+
+func _dawn_action_style(bg: Color, edge: Color) -> StyleBoxTexture:
+	var key := "action" + bg.to_html() + edge.to_html()
+	if not _v08_frame_cache.has(key):
+		var svg := """<svg xmlns="http://www.w3.org/2000/svg" width="120" height="48"><defs><linearGradient id="b" x1="0" y1="0" x2="0" y2="1"><stop stop-color="#%s"/><stop offset=".52" stop-color="#%s"/><stop offset="1" stop-color="#080f1d"/></linearGradient><linearGradient id="g" x1="0" y1="0" x2="0" y2="1"><stop stop-color="#f4d58e"/><stop offset=".5" stop-color="#%s"/><stop offset="1" stop-color="#795023"/></linearGradient></defs><rect x="1" y="1" width="118" height="46" rx="7" fill="url(#b)" stroke="url(#g)" stroke-width="2"/><rect x="5" y="5" width="110" height="38" rx="4" fill="none" stroke="#%s" stroke-opacity=".55"/><path d="M8 24l4 -4 4 4 -4 4zM104 24l4 -4 4 4 -4 4z" fill="#%s"/></svg>""" % [bg.lightened(0.16).to_html(false), bg.to_html(false), edge.to_html(false), edge.to_html(false), edge.to_html(false)]
+		var image := Image.new()
+		image.load_svg_from_string(svg)
+		_v08_frame_cache[key] = ImageTexture.create_from_image(image)
+	var style := StyleBoxTexture.new()
+	style.texture = _v08_frame_cache[key] as Texture2D
+	for side in [SIDE_LEFT, SIDE_RIGHT]:
+		style.set_texture_margin(side, 18.0)
+	for side in [SIDE_TOP, SIDE_BOTTOM]:
+		style.set_texture_margin(side, 8.0)
+	for side in [SIDE_LEFT, SIDE_TOP, SIDE_RIGHT, SIDE_BOTTOM]:
+		style.set_content_margin(side, 0.0)
+	return style
+
+
+func _wf_starter_card(id: String) -> Dictionary:
+	if id.to_upper() in ["JD-015", "JD-210"]:
+		for cd in build_class_cards("Hope"):
+			if str(cd.get("id", "")).to_upper() == id.to_upper():
+				var updated: Dictionary = cd.duplicate(true)
+				updated["id"] = id.to_upper()
+				return updated
+	var spec: Array = preload("res://wf_starter_recipes.gd").META.get(id.to_upper(), [])
+	if spec.is_empty():
+		return {}
+	var pool: Array = build_universal_cards() if spec[1] == "Universal" else build_class_cards(str(spec[1]))
+	for cd in pool:
+		if str(cd.get("name", "")) == spec[0] and str(cd.get("rarity", "")) == spec[2] and int(cd.get("cost", -1)) == spec[3]:
+			var result: Dictionary = cd.duplicate(true)
+			result["id"] = id.to_upper()
+			return result
+	return {}
+
+func _wf_balanced_starter(faction_name: String) -> Array:
+	var recipe: Dictionary = preload("res://wf_starter_recipes.gd").RECIPES.get(faction_name, {}).duplicate()
+	if faction_name == "Hope" and recipe.has("JD-015"):
+		recipe["JD-210"] = recipe["JD-015"]
+		recipe.erase("JD-015")
+	var deck: Array = []
+	for id in recipe:
+		var cd := _wf_starter_card(str(id))
+		if cd.is_empty():
+			push_error("Starter card missing: " + str(id))
+			return build_class_deck(faction_name)
+		for i in range(int(recipe[id])):
+			deck.append(cd.duplicate(true))
+	return deck

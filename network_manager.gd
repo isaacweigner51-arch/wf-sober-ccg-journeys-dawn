@@ -27,6 +27,7 @@ var user_id := ""
 var access_token := ""
 var refresh_token := ""
 var account_role := "player"
+var guest_session := false
 var account_profile: Dictionary = {}
 # Set to true only when the player_profiles GET succeeds (HTTP 2xx, row found).
 # False means the network failed — callers must NOT upload over unknown cloud state.
@@ -58,14 +59,44 @@ func configure(_url: String) -> void:
     pass
 
 
+func profile_path() -> String:
+    if guest_session:
+        return "user://journeys_dawn_guest.cfg"
+    if user_id.is_empty():
+        return "user://journeys_dawn_signed_out.cfg"
+    return "user://journeys_dawn_account_%s.cfg" % user_id.sha256_text()
+
+func scoped_state_path(kind: String) -> String:
+    return "user://" + profile_path().get_file().get_basename() + "_" + kind + ".cfg"
+
+func _migrate_owner_profile() -> void:
+    if guest_session or account_role != "owner" or user_id.is_empty():
+        return
+    var legacy := "user://journeys_dawn_profile.cfg"
+    var marker := "user://journeys_dawn_legacy_owner.cfg"
+    if FileAccess.file_exists(marker) or not FileAccess.file_exists(legacy) or FileAccess.file_exists(profile_path()):
+        return
+    if DirAccess.copy_absolute(ProjectSettings.globalize_path(legacy), ProjectSettings.globalize_path(profile_path())) == OK:
+        var cfg := ConfigFile.new()
+        cfg.set_value("migration", "owner_id", user_id)
+        cfg.save(marker)
+
 func continue_as_guest() -> void:
-    if connected and not access_token.is_empty():
+    if connecting:
+        return
+    if guest_session and connected and not access_token.is_empty():
+        get_node("/root/AccessManager").sign_out()
         account_authenticated.emit(true, "Guest session ready.")
         return
+    clear_saved_session()
+    guest_session = true
     connecting = true
     _authenticate_anonymously()
 
 func sign_in_with_email(email: String, password: String) -> void:
+    if connecting:
+        return
+    clear_saved_session()
     print("SIGN IN ── called  email_len=%d  pass_len=%d" % [email.length(), password.length()])
     email = email.strip_edges()
     print("SIGN IN ── after strip  email='%s'  pass_len=%d" % [email, password.length()])
@@ -80,6 +111,9 @@ func sign_in_with_email(email: String, password: String) -> void:
     _complete_account_auth(result, "Signed in.")
 
 func create_account_with_email(email: String, password: String) -> void:
+    if connecting:
+        return
+    clear_saved_session()
     email = email.strip_edges()
     if email.is_empty() or password.length() < 6:
         account_authenticated.emit(false, "Enter a valid email and a password of at least 6 characters.")
@@ -135,8 +169,8 @@ func _complete_account_auth(result: Dictionary, success_message: String) -> void
         return
 
     connected = true
-    connecting = false
     await _load_account_profile()
+    connecting = false
     _save_session() # Save AFTER profile load so session file contains real save_data.
     account_authenticated.emit(true, success_message)
 
@@ -162,8 +196,12 @@ func validate_saved_session() -> void:
         account_authenticated.emit(false, "Your saved session expired. Please sign in again.")
         return
     connected = true
+    if guest_session:
+        account_role = "player"
+        get_node("/root/AccessManager").sign_out()
+    else:
+        await _load_account_profile()
     connecting = false
-    await _load_account_profile()
     account_authenticated.emit(true, "Welcome back.")
 
 func _load_account_profile() -> void:
@@ -219,6 +257,7 @@ func _load_account_profile() -> void:
         push_error("CLOUD FETCH ── response data is not an Array (type=%d) status=%d body=%s" % [
             typeof(result.data), result.status, result.text.left(300)])
 
+    _migrate_owner_profile()
     account_role_loaded.emit(account_role, account_profile)
     if get_node_or_null("/root/AccessManager") != null:
         get_node("/root/AccessManager").apply_authenticated_role(account_role, access_token, user_id)
@@ -265,6 +304,11 @@ func upload_save_data(data: Dictionary) -> void:
         print("CLOUD: save_data uploaded OK (HTTP %d)" % result.status)
 
 func clear_saved_session() -> void:
+    disconnect_service()
+    guest_session = false
+    cloud_fetch_succeeded = false
+    fetched_recovery_vials = 0
+    fetched_pending_packs = 0
     access_token = ""
     refresh_token = ""
     user_id = ""
@@ -331,6 +375,7 @@ func _save_session() -> void:
         "access_token": access_token,
         "refresh_token": refresh_token,
         "user_id": user_id,
+        "guest_session": guest_session,
         "account_role": account_role,
         "account_profile": account_profile
     }))
@@ -348,7 +393,8 @@ func _restore_saved_session() -> void:
     access_token = str(saved.get("access_token", ""))
     refresh_token = str(saved.get("refresh_token", ""))
     user_id = str(saved.get("user_id", ""))
-    account_role = str(saved.get("account_role", "player"))
+    guest_session = bool(saved.get("guest_session", false))
+    account_role = "player" if guest_session else str(saved.get("account_role", "player"))
     account_profile = saved.get("account_profile", {}) if saved.get("account_profile", {}) is Dictionary else {}
     connected = not access_token.is_empty() and not user_id.is_empty()
     if connected and get_node_or_null("/root/AccessManager") != null:
@@ -462,6 +508,7 @@ func _authenticate_anonymously() -> void:
     if not result.ok:
         connecting = false
         network_error.emit("Supabase sign-in failed (%d): %s" % [result.status, _error_text(result)])
+        account_authenticated.emit(false, "Guest sign-in failed. Please try again.")
         return
     var data: Dictionary = result.data if result.data is Dictionary else {}
     access_token = str(data.get("access_token", ""))
@@ -471,7 +518,12 @@ func _authenticate_anonymously() -> void:
     if access_token.is_empty() or user_id.is_empty():
         connecting = false
         network_error.emit("Supabase did not return a player session.")
+        account_authenticated.emit(false, "Guest sign-in failed. Please try again.")
         return
+    guest_session = true
+    account_role = "player"
+    account_profile = {}
+    get_node("/root/AccessManager").sign_out()
     connected = true
     connecting = false
     _save_session()

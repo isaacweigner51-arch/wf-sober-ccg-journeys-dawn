@@ -343,6 +343,39 @@ func _build() -> void:
 		frame.add_child(back)
 		return
 
+	if _rarity_tier_val() >= 4:
+		for style_name in ["normal", "hover", "pressed", "hover_pressed", "disabled", "focus"]:
+			add_theme_stylebox_override(style_name, StyleBoxEmpty.new())
+		frame.add_theme_stylebox_override("panel", StyleBoxEmpty.new())
+		# Match the visible footprint of the standard bordered card, including
+		# its exterior edge. Keep the root hitbox and drag transforms unchanged.
+		# The opaque shoulders and lower corners define the card body.
+		# Normalize those bounds to the same root rectangle as ordinary cards.
+		var is_legendary: bool = str(data.get("rarity", "")).to_lower() == "legendary"
+		var body_start := Vector2(0.011, 0.12) if is_legendary else Vector2(0.012, 0.10)
+		var body_end := Vector2(0.991, 0.93) if is_legendary else Vector2(0.989, 0.95)
+		var face_extent: Vector2 = size / (body_end - body_start)
+		frame.anchor_left = -body_start.x / (body_end.x - body_start.x)
+		frame.anchor_top = -body_start.y / (body_end.y - body_start.y)
+		frame.anchor_right = (1.0 - body_start.x) / (body_end.x - body_start.x)
+		frame.anchor_bottom = (1.0 - body_start.y) / (body_end.y - body_start.y)
+		frame.offset_left = 0.0
+		frame.offset_right = 0.0
+		frame.offset_top = 0.0
+		frame.offset_bottom = 0.0
+		premium_face(frame, data, face_extent, _art_texture())
+		# Keep the live portrait reference for combat animation.
+		art_clip = frame.get_child(0) as Panel
+		art_rect = art_clip.get_child(0) as TextureRect
+		art_home = art_rect.position
+		if str(data.get("id", "")).to_lower() == "jd-125" and str(data.get("_ui_context", "")) in ["player_board", "enemy_board"]:
+			premium_text(frame, "ATK " + fmt_int(data.get("attack", 0)) + "   HP " + fmt_int(data.get("health", 0)), Rect2(face_extent * Vector2(0.1, 0.88), face_extent * Vector2(0.8, 0.09)), int(face_extent.x * 0.075))
+		if bool(data.get("evolved", false)):
+			premium_text(frame, "EVOLVED", Rect2(face_extent * Vector2(0.25, 0.54), face_extent * Vector2(0.50, 0.045)), 8)
+		if str(data.get("_ui_context", "")) in ["player_board", "enemy_board"]:
+			_add_keyword_badges(frame)
+		return
+
 	ready_glow = ColorRect.new()
 	ready_glow.color = Color(0.35, 0.95, 0.75, 0.08)
 	ready_glow.set_anchors_and_offsets_preset(Control.PRESET_FULL_RECT)
@@ -446,6 +479,9 @@ func _build() -> void:
 		rarity_label.add_theme_font_size_override("font_size", card_font(7 if not compact else 6))
 		rarity_label.add_theme_color_override("font_color", Color(0.9,0.95,1.0))
 		rarity_label.mouse_filter = Control.MOUSE_FILTER_IGNORE
+		if _rarity_tier_val() == 5 and not _bf:
+			rarity_label.text = "SIGNATURE PLATINUM" if not bool(data.get("evolved", false)) else "EVOLVED · PLATINUM"
+			rarity_label.add_theme_color_override("font_color", Color("fff2c2"))
 		frame.add_child(rarity_label)
 
 		var set_badge := Label.new()
@@ -594,6 +630,9 @@ func _build() -> void:
 		premium_trim.size = custom_minimum_size
 		premium_trim.mouse_filter = Control.MOUSE_FILTER_IGNORE
 		frame.add_child(premium_trim)
+		if _rarity_tier_val() >= 4:
+			premium_trim.visible = false
+			add_signature_platinum_trim(frame, custom_minimum_size, _rarity_tier_val() == 4)
 	_init_rarity_vfx(frame)
 
 func set_selected(value: bool) -> void:
@@ -870,7 +909,7 @@ func _process(delta: float) -> void:
 			if bool(data.get("evolved", false)):
 				base_alpha += epic_pulse * 0.15
 		living_glow.modulate.a = base_alpha
-	if art_rect != null and not hidden_card and not _idle_paused:
+	if art_rect != null and not hidden_card and not _idle_paused and tier < 4:
 		var drift := Vector2(sin(shimmer_time * 0.72 + idle_phase) * 1.8, cos(shimmer_time * 0.58 + idle_phase) * 1.2)
 		# Legendary+: character floats up and down inside the art window
 		var float_y := 0.0
@@ -946,6 +985,28 @@ func _living_glow_style() -> StyleBoxFlat:
 	style.shadow_color = Color.TRANSPARENT
 	style.shadow_size = 0
 	return style
+
+
+static func add_signature_platinum_trim(parent: Control, dimensions: Vector2, legendary: bool = false) -> void:
+	var trim := TextureRect.new()
+	trim.texture = load("res://assets/cards/premium/legendary.png" if legendary else "res://assets/cards/premium/platinum.png") as Texture2D
+	trim.expand_mode = TextureRect.EXPAND_IGNORE_SIZE
+	trim.stretch_mode = TextureRect.STRETCH_SCALE
+	trim.size = dimensions
+	trim.mouse_filter = Control.MOUSE_FILTER_IGNORE
+	parent.add_child(trim)
+	parent.move_child(trim, 0)
+
+static func style_signature_badge(badge: Label) -> void:
+	var plate := StyleBoxFlat.new()
+	plate.bg_color = Color("101e31")
+	plate.border_color = Color("f3ce82")
+	plate.set_border_width_all(1)
+	plate.set_corner_radius_all(4)
+	badge.add_theme_stylebox_override("normal", plate)
+	badge.add_theme_color_override("font_color", Color("fff2c2"))
+	badge.horizontal_alignment = HORIZONTAL_ALIGNMENT_CENTER
+	badge.vertical_alignment = VERTICAL_ALIGNMENT_CENTER
 
 static var _premium_frame_cache: Dictionary = {}
 
@@ -1377,3 +1438,83 @@ func _art_svg() -> String:
 	<defs><linearGradient id='g' x2='1' y2='1'><stop stop-color='#%s'/><stop offset='1' stop-color='#%s'/></linearGradient></defs>
 	<rect width='240' height='150' rx='12' fill='url(#g)'/><circle cx='34' cy='28' r='48' fill='#ffffff' opacity='.08'/><circle cx='206' cy='125' r='62' fill='#000000' opacity='.13'/>%s
 	</svg>""" % [c1, c2, shape]
+
+static func premium_text(parent: Control, value: String, rect: Rect2, font_px: int, wrap_text: bool = false) -> Label:
+	var l := Label.new()
+	l.text = value
+	l.horizontal_alignment = HORIZONTAL_ALIGNMENT_CENTER
+	l.vertical_alignment = VERTICAL_ALIGNMENT_CENTER
+	l.clip_text = true
+	l.text_overrun_behavior = TextServer.OVERRUN_TRIM_ELLIPSIS
+	l.add_theme_font_size_override("font_size", maxi(5, mini(font_px, int(rect.size.y * (0.85 if not wrap_text else 0.30)))))
+	l.add_theme_color_override("font_color", Color("fff3dc"))
+	l.mouse_filter = Control.MOUSE_FILTER_IGNORE
+	if wrap_text:
+		l.autowrap_mode = TextServer.AUTOWRAP_WORD_SMART
+		l.max_lines_visible = 3
+	parent.add_child(l)
+	l.position = rect.position
+	l.size = rect.size
+	l.position = rect.position + (rect.size - l.size) * 0.5
+	return l
+
+static func premium_face(parent: Control, cd: Dictionary, extent: Vector2, texture: Texture2D) -> void:
+	var legendary: bool = str(cd.get("rarity", "")) == "Legendary"
+	if parent is Panel:
+		parent.add_theme_stylebox_override("panel", StyleBoxEmpty.new())
+	var bg := TextureRect.new()
+	bg.texture = load("res://assets/cards/premium_v09/legendary.png" if legendary else "res://assets/cards/premium_v09/platinum.png") as Texture2D
+	bg.expand_mode = TextureRect.EXPAND_IGNORE_SIZE
+	bg.stretch_mode = TextureRect.STRETCH_SCALE
+	bg.mouse_filter = Control.MOUSE_FILTER_IGNORE
+	parent.add_child(bg)
+	bg.position = Vector2.ZERO
+	bg.size = extent
+	var portrait := TextureRect.new()
+	portrait.texture = texture
+	portrait.expand_mode = TextureRect.EXPAND_IGNORE_SIZE
+	portrait.stretch_mode = TextureRect.STRETCH_KEEP_ASPECT_COVERED
+	portrait.mouse_filter = Control.MOUSE_FILTER_IGNORE
+	var window := Panel.new()
+	window.add_theme_stylebox_override("panel", StyleBoxEmpty.new())
+	window.clip_contents = true
+	window.mouse_filter = Control.MOUSE_FILTER_IGNORE
+	parent.add_child(window)
+	window.position = extent * Vector2(0.075, 0.232)
+	window.size = extent * Vector2(0.85, 0.366)
+	parent.move_child(window, bg.get_index())
+	window.add_child(portrait)
+	portrait.position = Vector2.ZERO
+	portrait.size = window.size
+	premium_text(parent, str(cd.get("name", "Card")), Rect2(extent * Vector2(0.23, 0.163 if legendary else 0.166), extent * Vector2(0.64, 0.055)), int(extent.x * 0.061))
+	premium_text(parent, fmt_int(cd.get("cost", 0)), Rect2(extent * Vector2(0.059 if legendary else 0.068, 0.177 if legendary else 0.175), extent * Vector2(0.12, 0.068)), int(extent.x * 0.095))
+	var kind: String = "AMULET" if bool(cd.get("is_amulet", false)) else ("SPELL" if bool(cd.get("is_spell", false)) else "FOLLOWER")
+	premium_text(parent, kind, Rect2(extent * Vector2(0.34, 0.602 if legendary else 0.599), extent * Vector2(0.32, 0.046)), int(extent.x * 0.045))
+	if kind == "FOLLOWER":
+		premium_text(parent, "⚔ " + fmt_int(cd.get("attack", 0)), Rect2(extent * Vector2(0.10, 0.594 if legendary else 0.591), extent * Vector2(0.23, 0.060)), int(extent.x * 0.078))
+		premium_text(parent, "♥ " + fmt_int(cd.get("health", 0)), Rect2(extent * Vector2(0.68, 0.594 if legendary else 0.591), extent * Vector2(0.22, 0.060)), int(extent.x * 0.078))
+	var ability: String = ""
+	for field in ["effect", "description", "display_text", "text"]:
+		var candidate = cd.get(field, "")
+		if candidate != null and not str(candidate).strip_edges().is_empty():
+			ability = str(candidate).strip_edges()
+			break
+	for prefix in ["Signature Platinum", "Legendary"]:
+		if ability.to_lower().begins_with(prefix.to_lower()):
+			ability = ability.substr(prefix.length()).lstrip(" :—–-\t")
+			break
+	premium_text(parent, ability, Rect2(extent * Vector2(0.12, 0.685), extent * Vector2(0.76, 0.13)), int(extent.x * 0.044), true)
+	# Preserve the same normalized layout when the card slot changes size.
+	for child in parent.get_children():
+		if child is Control and parent.get_parent() is CardView:
+			var item := child as Control
+			var bounds := Rect2(item.position, item.size)
+			item.anchor_left = bounds.position.x / extent.x
+			item.anchor_top = bounds.position.y / extent.y
+			item.anchor_right = bounds.end.x / extent.x
+			item.anchor_bottom = bounds.end.y / extent.y
+			item.offset_left = 0.0
+			item.offset_top = 0.0
+			item.offset_right = 0.0
+			item.offset_bottom = 0.0
+	portrait.set_anchors_and_offsets_preset(Control.PRESET_FULL_RECT)
