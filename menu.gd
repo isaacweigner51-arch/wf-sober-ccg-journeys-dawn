@@ -50,7 +50,7 @@ const KEYWORD_EXAMPLE_CARDS := [
 	{"keyword": "Calm", "id": "JD-032", "meaning": "Rewards you for holding back and not attacking last turn."},
 	{"keyword": "Inspire", "id": "JD-082", "meaning": "Triggers whenever another allied follower enters play."},
 ]
-const COPY_LIMITS := {"Bronze":3, "Silver":3, "Gold":3, "Epic":3, "Legendary":2, "Platinum":1, "Signature Gold":2, "Signature Platinum":1}
+const COPY_LIMITS := {"Bronze":3, "Silver":3, "Gold":3, "Epic":3, "Legendary":2, "Platinum":1, "Signature Platinum":1}
 const MAX_DECK_SLOTS := 8
 ## IDs that must never appear in an auto-built player deck regardless of ownership.
 ## JD-080 (The Sponsor) is the only catalog card explicitly banned from player decks.
@@ -826,7 +826,10 @@ func safe_set_text(node: Object, value: String) -> void:
 	if node != null and is_instance_valid(node) and "text" in node:
 		node.set("text", value)
 
+var display_layout = preload("res://display_layout.gd").new()
+
 func _ready() -> void:
+	display_layout.attach(self)
 	randomize()
 	ensure_home_music()
 	# Fast-path back into the Academy when returning from a tutorial battle —
@@ -878,8 +881,6 @@ func _ready() -> void:
 		load_profile()
 		show_home()
 		return
-	if not get_viewport().size_changed.is_connected(_on_viewport_size_changed):
-		get_viewport().size_changed.connect(_on_viewport_size_changed)
 	if not AccessManager.authentication_finished.is_connected(_on_access_authentication_finished):
 		AccessManager.authentication_finished.connect(_on_access_authentication_finished)
 	if not BillingManager.purchase_completed.is_connected(_on_billing_purchase_completed):
@@ -1694,11 +1695,13 @@ func add_background(darken := 0.36) -> void:
 	bg.expand_mode = TextureRect.EXPAND_IGNORE_SIZE
 	bg.stretch_mode = TextureRect.STRETCH_KEEP_ASPECT_COVERED
 	root_layer.add_child(bg)
+	display_layout.cover(bg)
 	var shade := ColorRect.new()
 	shade.color = Color(0.005, 0.01, 0.025, darken)
 	shade.set_anchors_and_offsets_preset(Control.PRESET_FULL_RECT)
 	shade.mouse_filter = Control.MOUSE_FILTER_IGNORE
 	root_layer.add_child(shade)
+	display_layout.cover(shade)
 
 func style(border := GOLD_COLOR, radius := 12) -> StyleBoxFlat:
 	var s := StyleBoxFlat.new()
@@ -1800,6 +1803,7 @@ func show_home() -> void:
 	home_bg.mouse_filter = Control.MOUSE_FILTER_IGNORE
 	home_bg.modulate = Color(0.42, 0.42, 0.42, 1.0)
 	root_layer.add_child(home_bg)
+	display_layout.cover(home_bg)
 	root_layer.move_child(home_bg, 0)
 	ensure_home_music()
 
@@ -6734,7 +6738,7 @@ func pack_rarity_burst(center: Vector2, rarity: String) -> void:
 	# A brief radial flash sized and colored by rarity so a Legendary/Platinum
 	# pull actually feels bigger than a Bronze one, instead of every card
 	# revealing with identical, flat presentation.
-	var scale_by_rarity := {"Bronze": 60.0, "Silver": 75.0, "Gold": 95.0, "Signature Gold": 95.0, "Epic": 115.0, "Legendary": 140.0, "Platinum": 175.0, "Shiny": 130.0}
+	var scale_by_rarity := {"Bronze": 60.0, "Silver": 75.0, "Gold": 95.0, "Epic": 115.0, "Legendary": 140.0, "Platinum": 175.0, "Shiny": 130.0}
 	var radius: float = scale_by_rarity.get(rarity, 70.0)
 	var glow := ColorRect.new()
 	glow.color = card_rarity_color(rarity)
@@ -6783,7 +6787,7 @@ func show_pack_results(pulled: Array, platinum_hit: bool, sleeve_pulled: String 
 	# player on this screen with no way forward).
 	_animate_pack_reveal(pulled, backs, platinum_hit)
 
-const BULK_RARITY_ORDER := ["Platinum", "Legendary", "Epic", "Signature Gold", "Gold", "Silver", "Bronze"]
+const BULK_RARITY_ORDER := ["Platinum", "Legendary", "Epic", "Gold", "Silver", "Bronze"]
 
 func show_bulk_pack_results(pulled: Array, pack_count: int, platinum_count: int) -> void:
 	# The one-at-a-time flip/spotlight sequence in show_pack_results doesn't
@@ -6895,7 +6899,7 @@ func _stagger_fade_in_grid(grid: GridContainer) -> void:
 
 # sfx grows with rarity so a bronze pull stays quick/quiet and a
 # legendary/platinum pull actually announces itself.
-const PACK_REVEAL_SFX := {"Bronze": "draw", "Silver": "draw", "Gold": "evolve", "Signature Gold": "evolve", "Epic": "evolve_new", "Legendary": "evolve_cinematic", "Platinum": "platinum"}
+const PACK_REVEAL_SFX := {"Bronze": "draw", "Silver": "draw", "Gold": "evolve", "Epic": "evolve_new", "Legendary": "evolve_cinematic", "Platinum": "platinum"}
 const PACK_REVEAL_TITLE := {"Epic": "EPIC PULL!", "Legendary": "LEGENDARY PULL!", "Platinum": "SIGNATURE PLATINUM!", "Shiny": "✦  SHINY PULL!  ✦"}
 
 func _animate_pack_reveal(pulled: Array, backs: Array, platinum_hit: bool) -> void:
@@ -7084,7 +7088,7 @@ func _spotlight_reveal(real: Panel, rarity: String) -> void:
 func card_rarity_color(rarity: String) -> Color:
 	if rarity == "Shiny":
 		return Color(0.85, 0.62, 1.0)  # Holographic purple-white
-	if rarity in ["Gold", "Signature Gold"]:
+	if rarity == "Gold":
 		return Color(1.0, 0.76, 0.20)
 	elif rarity == "Epic":
 		return Color(0.72, 0.38, 1.0)
@@ -7194,10 +7198,6 @@ func card_panel(cd: Dictionary, pos: Vector2, size_value: Vector2, previewable :
 			border_width = 4
 		"Platinum":
 			glow_color = Color(0.62, 0.92, 1.0, 0.60)
-			glow_size = 16
-			border_width = 4
-		"Signature Gold":
-			glow_color = Color(1.0, 0.85, 0.3, 0.60)
 			glow_size = 16
 			border_width = 4
 		"Signature Platinum":
@@ -7315,7 +7315,7 @@ func card_panel(cd: Dictionary, pos: Vector2, size_value: Vector2, previewable :
 	# tinted with the same glow color as the halo so the whole card reads
 	# as one coherent premium treatment instead of a glow plus an unrelated
 	# sheen.
-	if rarity in ["Legendary", "Signature Gold"]:
+	if rarity == "Legendary":
 		var foil_gradient := Gradient.new()
 		foil_gradient.colors = PackedColorArray([
 			Color(glow_color.r, glow_color.g, glow_color.b, 0.0),
@@ -7491,7 +7491,7 @@ func show_card_preview(cd: Dictionary) -> void:
 
 	var rarity := str(cd.get("rarity", "Bronze"))
 	var border := class_color(str(cd.get("class", "Neutral")))
-	if rarity in ["Gold", "Signature Gold"]:
+	if rarity == "Gold":
 		border = Color(1.0, 0.76, 0.20)
 	elif rarity == "Epic":
 		border = Color(0.72, 0.38, 1.0)
@@ -7659,7 +7659,7 @@ func show_collection() -> void:
 			tab_btn.add_theme_color_override("font_hover_color", Color(0.08, 0.06, 0.02))
 
 	# ── Row 5 (y=252-284): Rarity filter tabs — only present rarities ─────────
-	var rarity_order := ["Bronze", "Silver", "Gold", "Epic", "Legendary", "Platinum", "Signature Gold", "Signature Platinum"]
+	var rarity_order := ["Bronze", "Silver", "Gold", "Epic", "Legendary", "Platinum", "Signature Platinum"]
 	var present_rarities: Array = []
 	for cd in cards:
 		var r := str(cd.get("rarity", "Bronze"))
@@ -7776,7 +7776,7 @@ func _collection_filtered_sorted_cards() -> Array:
 			if not name_match and not effect_match:
 				continue
 		out.append(cd)
-	var rarity_order := ["Bronze", "Silver", "Gold", "Epic", "Legendary", "Platinum", "Signature Gold", "Signature Platinum"]
+	var rarity_order := ["Bronze", "Silver", "Gold", "Epic", "Legendary", "Platinum", "Signature Platinum"]
 	out.sort_custom(func(a: Dictionary, b: Dictionary):
 		var ca := str(a.get("class", "Neutral"))
 		var cb := str(b.get("class", "Neutral"))
@@ -10433,6 +10433,19 @@ func show_whats_new() -> void:
 	centered_label("WHAT'S NEW", Vector2(20, 18), Vector2(820, 42), 28, panel).add_theme_color_override("font_color", GOLD_COLOR)
 
 	var updates_text := """
+VICTORY — CINEMATIC REVEAL
+• Animated leader entrance, golden halo and staged results reveal.
+• Existing victory audio and rewards retained.
+
+DISPLAY — WIDER SCREEN SUPPORT
+• Main menu, arena and results backgrounds extend to the display edges.
+• Existing controls remain centered and proportional.
+• Resizing no longer automatically returns players to Home.
+
+GAMEPLAY FIX — STRATEGIC COLLAPSE
+• Moved spell choices and pass-device prompts above the battlefield.
+• Strategic Collapse retains its original cost and effects.
+
 PHOENIX RISING — ARTWORK UPDATE
 • Replaced Phoenix Rising artwork with the approved personal illustration.
 • Card mechanics unchanged.

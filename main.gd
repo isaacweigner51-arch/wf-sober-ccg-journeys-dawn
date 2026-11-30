@@ -53,6 +53,8 @@ var player_relapse: Array = []
 var enemy_relapse: Array = []
 var phoenix_pending_player := false
 var phoenix_pending_enemy := false
+var phoenix_journey_player: Dictionary = {}
+var phoenix_journey_enemy: Dictionary = {}
 var phoenix_tier_player := 1
 var phoenix_tier_enemy := 1
 
@@ -156,6 +158,8 @@ var second_chance_selected: Array[int] = []
 var player_momentum := 0
 var enemy_momentum := 0
 var momentum_used_this_turn := false
+var player_courage_destroyed := 0
+var enemy_courage_destroyed := 0
 var player_courage_entered := 0
 var enemy_courage_entered := 0
 var player_progress_counters := 0
@@ -277,7 +281,10 @@ func safe_add_child(parent: Object, child: Node) -> bool:
 
 var spell_choice_result: int = -1
 
+var display_layout = preload("res://display_layout.gd").new()
+
 func _ready() -> void:
+	display_layout.attach(self)
 	AudioManager.stop_music(0.35)
 	load_battle_setup()
 	build_ui()
@@ -499,6 +506,7 @@ func build_class_cards(faction_name: String) -> Array:
 			card("Relentless Drive",6,6,4,faction_name,"Epic","charge_storm",0,"Charge. Storm. Cuts through every follower on the field.","flame","jd-132"),
 			card("Battle Hardened",5,5,5,faction_name,"Epic","buff_all",1,"On Play: Give all allied followers +1/+1.","flame","jd-133"),
 			card("Rally the Free",8,5,7,faction_name,"Platinum","rally_the_free",0,"SIGNATURE PLATINUM — Evolve for free. Give every Courage follower remaining in your deck +2/+2. The first Courage follower you play each turn gains Rush.","star"),
+			card("The Unbreakable",8,5,5,faction_name,"Legendary","unbreakable",0,"Requires 10 allied Courage followers destroyed this match. Unbreakable: Cannot be attacked or take combat damage. On Play: Summon two 1/1 Courage Newcomers. End of Turn: Give all other allied followers +1/+1.","shield","JD-212"),
 			card("Phoenix Rising",1,1,1,faction_name,"Legendary","phoenix_rising",0,"Last Words: rises immediately at +1/+1. Evolves on the 3rd, 6th, and 9th rise (+2/+2). 9th rise: 3 damage to all. Falls forever after 9 lives.","star","jd-125")]
 	if faction_name == "Purpose":
 		return [
@@ -609,7 +617,7 @@ func build_story_opponent_deck(faction_name: String, stage_id: int) -> Array:
 		var c: Dictionary = shuffled[idx % shuffled.size()]
 		var card_name := str(c.get("name", "Card"))
 		var rarity := str(c.get("rarity", "Bronze"))
-		var limit := 2 if rarity in ["Platinum", "Signature Platinum", "Signature Gold"] else 3
+		var limit := 2 if rarity in ["Platinum", "Signature Platinum"] else 3
 		if int(counts.get(card_name, 0)) < limit:
 			deck.append(c.duplicate(true))
 			counts[card_name] = int(counts.get(card_name, 0)) + 1
@@ -662,7 +670,7 @@ func _fill_legal_deck(deck: Array, counts: Dictionary, source: Array) -> void:
 		var card_data: Dictionary = source[idx % source.size()]
 		var card_name := str(card_data.get("name", "Card"))
 		var rarity := str(card_data.get("rarity", "Bronze"))
-		var limit := 2 if rarity in ["Platinum", "Signature Platinum", "Signature Gold"] else 3
+		var limit := 2 if rarity in ["Platinum", "Signature Platinum"] else 3
 		if int(counts.get(card_name, 0)) < limit:
 			deck.append(card_data.duplicate(true))
 			counts[card_name] = int(counts.get(card_name, 0)) + 1
@@ -775,7 +783,7 @@ func _developer_curve_deck(pool: Array, low_target: int = 14, mid_target: int = 
 			var card_data: Dictionary = buckets[key][pass_index % buckets[key].size()]
 			var name := str(card_data.get("name", "Card"))
 			var rarity := str(card_data.get("rarity", "Bronze"))
-			var limit := 2 if rarity in ["Platinum", "Signature Platinum", "Signature Gold"] else 3
+			var limit := 2 if rarity in ["Platinum", "Signature Platinum"] else 3
 			if int(counts.get(name, 0)) < limit:
 				result.append(card_data.duplicate(true))
 				counts[name] = int(counts.get(name, 0)) + 1
@@ -837,7 +845,7 @@ func build_developer_final_boss_deck() -> Array:
 			break
 		var name := str(card_data.get("name", ""))
 		var rarity := str(card_data.get("rarity", "Bronze"))
-		var limit := 2 if rarity in ["Platinum", "Signature Platinum", "Signature Gold"] else 3
+		var limit := 2 if rarity in ["Platinum", "Signature Platinum"] else 3
 		var copies := 0
 		for existing in deck:
 			if str(existing.get("name", "")) == name:
@@ -929,7 +937,7 @@ func build_developer_meta_deck(faction_name: String) -> Array:
 			break
 		var name := str(card_data.get("name", ""))
 		var rarity := str(card_data.get("rarity", "Bronze"))
-		var limit := 2 if rarity in ["Platinum", "Signature Platinum", "Signature Gold"] else 3
+		var limit := 2 if rarity in ["Platinum", "Signature Platinum"] else 3
 		var copies := 0
 		for existing in deck:
 			if str(existing.get("name", "")) == name:
@@ -1917,12 +1925,14 @@ func build_ui() -> void:
 	battlefield_background.mouse_filter = Control.MOUSE_FILTER_IGNORE
 	battlefield_background.texture = _battlefield_texture_for_class(selected_class)
 	add_child(battlefield_background)
+	display_layout.cover(battlefield_background)
 
 	# Class-tinted shade — updated by refresh_battlefield_theme() each match
 	_battle_class_shade = ColorRect.new()
 	_battle_class_shade.set_anchors_and_offsets_preset(Control.PRESET_FULL_RECT)
 	_battle_class_shade.mouse_filter = Control.MOUSE_FILTER_IGNORE
 	add_child(_battle_class_shade)
+	display_layout.cover(_battle_class_shade)
 
 	# Per-class SVG atmosphere overlay (vignette + coloured glow from below)
 	_battle_atmosphere = TextureRect.new()
@@ -1931,6 +1941,7 @@ func build_ui() -> void:
 	_battle_atmosphere.stretch_mode = TextureRect.STRETCH_KEEP_ASPECT_COVERED
 	_battle_atmosphere.mouse_filter = Control.MOUSE_FILTER_IGNORE
 	add_child(_battle_atmosphere)
+	display_layout.cover(_battle_atmosphere)
 
 	# Apply initial tint (overwritten once selected_class is known)
 	var _init_ac := class_accent_color(selected_class if selected_class != "" else "Hope")
@@ -2087,7 +2098,16 @@ func build_ui() -> void:
 		var _nav := ConfigFile.new(); _nav.set_value("nav","return_from_battle",true); _nav.save(NetworkManager.scoped_state_path("nav"))
 		get_tree().change_scene_to_file("res://main.tscn")); add_child(home)
 
-	overlay = ColorRect.new(); overlay.color = Color(0, 0, 0, 0.68); overlay.set_anchors_and_offsets_preset(Control.PRESET_FULL_RECT); overlay.visible = false; overlay.mouse_filter = Control.MOUSE_FILTER_STOP; add_child(overlay)
+	# Keep modal choices above every battlefield CanvasItem, including card previews.
+	var modal_layer := CanvasLayer.new()
+	modal_layer.layer = 20
+	add_child(modal_layer)
+	overlay = ColorRect.new()
+	overlay.color = Color(0, 0, 0, 0.68)
+	overlay.visible = false
+	overlay.mouse_filter = Control.MOUSE_FILTER_STOP
+	modal_layer.add_child(overlay)
+	display_layout.set_modal(modal_layer, overlay)
 	apply_mobile_touch_targets()
 	build_emote_buttons()
 	_cinematic_button_style(end_turn_button)
@@ -2415,7 +2435,7 @@ func build_momentum_control() -> void:
 # curve (Ascend -> Ascend -> Awaken -> Transcend) is visible at a glance
 # instead of only living in a tooltip. Available runes breathe with a slow
 # glow pulse; spent ones go cold and grey.
-const EVOLUTION_TIER_NAMES: Array[String] = ["ASCEND", "ASCEND", "AWAKEN", "TRANSCEND"]
+const EVOLUTION_TIER_NAMES: Array[String] = ["AWAKEN", "TRANSCEND", "ASCEND", "LEGACY"]
 const EVOLUTION_TIER_COLORS: Array[Color] = [
 	Color(0.22, 0.5, 0.85),   # cool blue spark
 	Color(0.16, 0.66, 0.62),  # teal surge
@@ -2466,7 +2486,7 @@ func build_evolution_panel() -> void:
 	panel.add_child(ribbon)
 
 	var label := Label.new()
-	label.text = "EVOLUTION PATH"
+	label.text = "JOURNEY PATH"
 	label.position = Vector2(0, -1)
 	label.size = Vector2(200, 14)
 	label.horizontal_alignment = HORIZONTAL_ALIGNMENT_CENTER
@@ -2498,17 +2518,16 @@ func build_evolution_panel() -> void:
 	panel.add_child(evolution_count_label)
 
 	evolution_buttons.clear()
-	var star_counts: Array[int] = [1, 2, 3, 4]
+	var star_counts: Array[int] = [1, 2, 3]
 	var tooltips: Array[String] = [
-		"Ascend: +1 Attack",
-		"Ascend: +1/+2",
-		"Awaken: +3/+3",
-        "Transcend: +4/+4 and activate its evolved ability"
+		"Awaken: +1/+1; one choice per follower",
+		"Transcend: +2/+2; one choice per follower",
+		"Ascend: +2/+2; one choice per follower"
 	]
-	for i in range(4):
+	for i in range(3):
 		var tier_size: int = EVOLUTION_TIER_SIZES[i]
 		var orb := Button.new()
-		orb.position = EVOLUTION_TIER_POS[i]
+		orb.position = Vector2(24 + i * 62, 59)
 		orb.size = Vector2(tier_size, tier_size)
 		orb.pivot_offset = Vector2(tier_size, tier_size) * 0.5
 		orb.focus_mode = Control.FOCUS_NONE
@@ -2545,7 +2564,7 @@ func build_evolution_panel() -> void:
 		orb.gui_input.connect(func(event: InputEvent): _on_evolution_orb_input(event, evolution_cost, orb))
 		orb.pressed.connect(func():
 			if not orb.disabled:
-				status_label.text = "Drag this %s rune (%d PP) onto an unevolved follower." % [EVOLUTION_TIER_NAMES[evolution_cost - 1], evolution_cost]
+				status_label.text = "Drag this %s rune (%d PP) onto an eligible follower." % [EVOLUTION_TIER_NAMES[evolution_cost - 1], evolution_cost]
 		)
 		panel.add_child(orb)
 		evolution_buttons.append(orb)
@@ -2588,13 +2607,13 @@ func _on_evolution_orb_input(event: InputEvent, cost: int, orb: Button) -> void:
 		return
 	if event is InputEventMouseButton and event.button_index == MOUSE_BUTTON_LEFT and event.pressed:
 		evolution_drag_cost = cost
-		evolution_drag_start = get_viewport().get_mouse_position()
+		evolution_drag_start = get_global_mouse_position()
 		evolution_dragging = false
 		evolution_drag_orb = orb
 		orb.accept_event()
 	elif event is InputEventScreenTouch and event.pressed:
 		evolution_drag_cost = cost
-		evolution_drag_start = event.position
+		evolution_drag_start = get_viewport().canvas_transform.affine_inverse() * (orb.get_global_transform_with_canvas() * event.position)
 		evolution_dragging = false
 		evolution_drag_orb = orb
 		orb.accept_event()
@@ -2607,14 +2626,14 @@ func _input(event: InputEvent) -> void:
 	var released := false
 
 	if event is InputEventScreenDrag:
-		current_position = event.position
+		current_position = get_viewport().canvas_transform.affine_inverse() * event.position
 	elif event is InputEventScreenTouch:
-		current_position = event.position
+		current_position = get_viewport().canvas_transform.affine_inverse() * event.position
 		released = not event.pressed
 	elif event is InputEventMouseMotion and Input.is_mouse_button_pressed(MOUSE_BUTTON_LEFT):
-		current_position = get_viewport().get_mouse_position()
+		current_position = get_global_mouse_position()
 	elif event is InputEventMouseButton and event.button_index == MOUSE_BUTTON_LEFT:
-		current_position = get_viewport().get_mouse_position()
+		current_position = get_global_mouse_position()
 		released = not event.pressed
 	else:
 		return
@@ -2657,7 +2676,7 @@ func _finish_evolution_drag(cost: int, release_global: Vector2) -> void:
 	if turn_number < 4:
 		status_label.text = "Evolution is not available until Turn 4."
 		return
-	if cost < 1 or cost > 4 or player_evolutions_used[cost - 1]:
+	if cost < 1 or cost > 3 or player_evolutions_used[cost - 1]:
 		return
 	if player_mana < cost:
 		status_label.text = "You need %d Play Points for that evolution." % cost
@@ -2670,15 +2689,15 @@ func _finish_evolution_drag(cost: int, release_global: Vector2) -> void:
 			if bool(player_board[index].get("is_amulet", false)):
 				status_label.text = "Recovery Skills cannot evolve."
 				return
-			if bool(player_board[index].get("evolved", false)):
-				status_label.text = "%s has already evolved." % str(player_board[index].get("name", "That follower"))
+			if not _journey_eligible(player_board[index], cost):
+				status_label.text = "This follower is not eligible for that stage."
 				return
 			busy = true
 			await evolve_follower(index, cost, true)
 			busy = false
 			refresh_ui()
 			return
-	status_label.text = "Drop the evolution orb directly onto an unevolved follower."
+	status_label.text = "Drop the evolution orb directly onto an eligible follower."
 
 func choose_evolution(cost: int) -> void:
 	if game_over or busy:
@@ -2697,19 +2716,26 @@ func choose_evolution(cost: int) -> void:
 		return
 	selected_attacker = -1
 	selected_evolution_cost = cost
-	status_label.text = "Choose one of your unevolved followers."
+	status_label.text = "Choose a follower eligible for this stage."
 	refresh_ui()
+
+func _journey_eligible(unit: Dictionary, stage: int) -> bool:
+	if stage < 1 or stage > 3 or bool(unit.get("is_amulet", false)) or bool(unit.get("is_spell", false)):
+		return false
+	# Automatic evolution is independent of paid Journey stages.
+	return int(unit.get("journey_stage", 0)) == 0
 
 func evolve_follower(index: int, cost: int, player_side: bool) -> void:
 	var board: Array = player_board if player_side else enemy_board
-	if index < 0 or index >= board.size():
+	if index < 0 or index >= board.size() or turn_number < 4:
 		return
 	var follower: Dictionary = board[index]
-	if str(follower.get("ability", "")) == "dawn_sequence" and _wf_lyra_own_turn(player_side) < 4:
+	if not _journey_eligible(follower, cost):
 		return
-	if bool(follower.get("evolved", false)):
-		if player_side:
-			status_label.text = "%s has already evolved." % str(follower.get("name", "Follower"))
+	var used: Array[bool] = player_evolutions_used if player_side else enemy_evolutions_used
+	if used[cost - 1]:
+		return
+	if str(follower.get("ability", "")) == "dawn_sequence" and _wf_lyra_own_turn(player_side) < 4:
 		return
 
 	if player_side:
@@ -2723,16 +2749,26 @@ func evolve_follower(index: int, cost: int, player_side: bool) -> void:
 		enemy_mana -= cost
 		enemy_evolutions_used[cost - 1] = true
 
-	var attack_gain: int = 1 if cost < 3 else (3 if cost == 3 else 4)
-	var defense_gain: int = 0 if cost == 1 else (2 if cost == 2 else (3 if cost == 3 else 4))
+	var attack_gain: int = 1 if cost == 1 else 2
+	var defense_gain: int = attack_gain
+	follower["journey_stage"] = cost
+	follower["journey_turn"] = turn_number
+	if cost == 3 and _journey_bonus_allowed(follower, cost) and bool(follower.get("ascend_unbreakable", false)):
+		follower["unbreakable"] = true
+		follower["display_text"] = str(follower.get("display_text", "")) + "\nUnbreakable: Cannot be attacked or take combat damage."
 	# Commit gameplay state before the cinematic. A missing/timed-out visual can
 	# never prevent the evolved follower from attacking enemy followers.
 	follower["attack"] = int(follower.get("attack", 0)) + attack_gain
-	follower["health"] = int(follower.get("health", 0)) + defense_gain
 	follower["max_health"] = int(follower.get("max_health", follower.get("health", 0))) + defense_gain
+	follower["health"] = int(follower.get("health", 0)) + defense_gain
 	follower["evolved"] = true
-	follower["can_attack"] = true
+	# Only newly summoned followers gain attack readiness. Established followers
+	# retain their existing readiness (including having already attacked).
+	if int(follower.get("summoned_turn", -1)) == turn_number and not bool(follower.get("attacked_this_turn", false)):
+		follower["can_attack"] = true
 	follower["evolved_this_turn"] = true
+	if str(follower.get("ability", "")) == "phoenix_rising":
+		follower["phoenix_paid_bonus"] = int(follower.get("phoenix_paid_bonus", 0)) + attack_gain
 	board[index] = follower
 
 	await play_evolution_animation(index, cost, player_side)
@@ -2747,11 +2783,13 @@ func evolve_follower(index: int, cost: int, player_side: bool) -> void:
 				await trigger_finding_purpose_milestone(false)
 
 	var area: Control = player_board_area if player_side else enemy_board_area
-	await show_vfx("EVOLVED +%d/+%d" % [attack_gain, defense_gain], area.global_position + Vector2(270 + index * 55, 55), Color(0.72, 0.92, 1.0))
-	if str(follower.get("ability", "")) == "rise_together":
-		await resolve_rise_together_evolution(player_side)
-	elif cost >= 3:
-		await resolve_awakened_ability(follower, player_side)
+	await show_vfx("%s +%d/+%d" % [EVOLUTION_TIER_NAMES[cost - 1], attack_gain, defense_gain], area.global_position + Vector2(270 + index * 55, 55), Color(0.72, 0.92, 1.0))
+	if str(follower.get("ability", "")) == "rise_together" and cost == 1:
+		if not bool(follower.get("rise_together_rewarded", false)):
+			follower["rise_together_rewarded"] = true
+			await resolve_rise_together_evolution(player_side)
+	else:
+		await _journey_resolve_stage(follower, cost, player_side)
 	selected_evolution_cost = 0
 	refresh_ui()
 
@@ -2772,6 +2810,7 @@ func free_evolve_rise_together(index: int, player_side: bool) -> void:
 	board[index] = follower
 	await play_evolution_animation(index, 3, player_side)
 	await show_vfx("FREE EVOLVE +2/+2", area_center(player_side), Color(1.0, 0.72, 0.22))
+	follower["rise_together_rewarded"] = true
 	await resolve_rise_together_evolution(player_side)
 
 func resolve_rise_together_evolution(player_side: bool) -> void:
@@ -2860,7 +2899,7 @@ func play_evolution_animation(index: int, cost: int, player_side: bool) -> void:
 	preview.scale = Vector2(0.65, 0.65)
 	layer.add_child(preview)
 	var heading := Label.new()
-	heading.text = ["ASCEND I", "ASCEND II", "AWAKEN III", "TRANSCEND IV"][tier - 1]
+	heading.text = EVOLUTION_TIER_NAMES[tier - 1]
 	heading.position = Vector2(240, 72)
 	heading.size = Vector2(800, 55)
 	heading.horizontal_alignment = HORIZONTAL_ALIGNMENT_CENTER
@@ -3545,6 +3584,169 @@ func play_platinum_evolution_animation(index: int, cost: int, player_side: bool)
 		restore.tween_property(music_player, "volume_db", old_music_db, 0.3)
 	busy = false
 
+# Stage effects are shared by human and AI progression. Special free evolutions
+# keep their existing paths; the Phoenix never enters this system.
+func _journey_bonus_allowed(unit: Dictionary, stage: int) -> bool:
+	var rarity := str(unit.get("rarity", "Bronze")).strip_edges().to_lower()
+	var cap := int({"gold": 1, "epic": 2, "legendary": 3, "platinum": 3, "signature platinum": 3}.get(rarity, 0))
+	return stage >= 1 and stage <= cap
+
+func _journey_stage_effect(unit: Dictionary, stage: int) -> String:
+	if not _journey_bonus_allowed(unit, stage) or str(unit.get("name", "")) == "Phoenix Rising": return ""
+	var faction := str(unit.get("faction", unit.get("class", "Neutral")))
+	var unit_name := str(unit.get("name", ""))
+	if stage == 1 and str(unit.get("rarity", "")).strip_edges().to_lower() == "gold":
+		var gold_effects := {
+			"Promise of Tomorrow": "draw",
+			"Light Beyond Night": "heal_two",
+			"Guardian Angel": "fortify",
+			"Face Your Fear": "attack",
+			"Rallying Flame": "recruit",
+			"Heart of the Charge": "attack",
+			"Measured Response": "fortify",
+			"Keeper of Balance": "heal_two",
+			"Tide of Acceptance": "heal_allies",
+			"Bridge Builder": "progress",
+			"Grand Design": "rally_attack",
+			"Recovery Meeting": "heal_two",
+			"Service Work": "rally_health",
+			"Fresh Perspective": "draw",
+			"Serenity Prayer": "heal_two",
+			"Circle of Support": "rally_health",
+			"Carry the Message": "draw",
+			"No More Running": "rally_attack",
+			"Stand Back Up": "fortify",
+			"Let Go": "draw",
+			"Respond, Don’t React": "fortify",
+			"Follow Through": "progress",
+			"Clear Direction": "progress",
+			"Living in the Solution": "heal_two",
+			"Visionary Planner": "draw",
+			"Structured Plan": "refund",
+			"Sunrise Session": "heal_two",
+			"Battle Tested": "rally_attack",
+			"Never Quit": "fortify",
+			"Peaceful Harbor": "heal_two",
+		}
+		if gold_effects.has(unit_name): return str(gold_effects[unit_name])
+	if str(unit.get("rarity", "")).strip_edges().to_lower() == "epic":
+		var epic_effects := {
+			"Renewed Faith": ["heal_two", "draw_two"],
+			"Never Forgotten": ["draw", "rally"],
+			"Last Stand": ["attack", "recruit_two"],
+			"Controlled Burn": ["fortify", "strike"],
+			"Voice of Reassurance": ["draw", "refund"],
+			"Sanctuary Elder": ["heal_two", "heal_three"],
+			"Finding Purpose": ["progress", "refund"],
+			"Architect of Tomorrow": ["draw", "progress_two"],
+			"Unbroken Fellowship": ["heal_two", "rally"],
+			"Light After Loss": ["draw", "heal_three"],
+			"Keep Coming Back": ["fortify", "rally_health"],
+			"We Do Recover": ["heal_two", "draw_two"],
+			"Pain Into Purpose": ["attack", "strike"],
+			"Nothing Changes If Nothing Changes": ["rally_attack", "recruit_two"],
+			"Against All Odds": ["fortify", "attack_two"],
+			"Still Standing": ["fortify", "rally"],
+			"Still Waters": ["heal_two", "heal_allies"],
+			"Acceptance": ["draw", "heal_three"],
+			"Peace in the Storm": ["fortify", "heal_three"],
+			"Release Control": ["draw", "rally_health"],
+			"Sponsor's Lesson": ["progress", "draw_two"],
+			"Purpose Eternal": ["progress", "rally"],
+			"Relentless Drive": ["attack", "strike"],
+			"Battle Hardened": ["recruit", "rally"],
+			"Healing Grace": ["heal_two", "draw_two"],
+			"Sponsorship Chain": ["rally_health", "draw"],
+			"Ninety Meetings": ["draw", "heal_three"],
+			"Service Keeps Us Sober": ["rally_health", "rally"],
+			"Together We Rise": ["rally_attack", "rally_health"],
+		}
+		if epic_effects.has(unit_name): return str(epic_effects[unit_name][stage - 1])
+	if str(unit.get("rarity", "")).strip_edges().to_lower() == "legendary":
+		var legendary_effects := {
+			"New Beginning": ["heal_two", "draw_two", "rally"],
+			"Beacon of Hope": ["heal_two", "rally_health", "heal_four"],
+			"Rise Together": ["recruit", "rally", "recruit_two"],
+			"Moment of Clarity": ["fortify", "heal_allies", "unbreakable"],
+			"Worldshaper": ["progress", "progress_two", "refund_two"],
+			"World Shaper": ["progress", "progress_two", "refund_two"],
+			"Rock Bottom": ["fortify", "draw_two", "heal_four"],
+			"Never Alone": ["draw", "rally_health", "rally"],
+			"Peace Beyond Fear": ["heal_two", "heal_allies", "unbreakable"],
+			"Legacy Mason": ["progress", "refund", "refund_two"],
+			"Turning Point": ["draw", "progress_two", "refund_two"],
+			"The Undaunted": ["recruit", "rally", "unbreakable"],
+			"The Believer": ["heal_two", "draw_two", "heal_four"],
+			"Finding Peace": ["heal_two", "heal_allies", "unbreakable"],
+			"Renewed Resolve": ["fortify", "rally_health", "rally"],
+			"The Unbreakable": ["recruit", "rally", "rally_two"],
+		}
+		if legendary_effects.has(unit_name): return str(legendary_effects[unit_name][stage - 1])
+	match faction:
+		"Courage": return ["attack", "recruit", "strike"][stage - 1]
+		"Hope": return ["heal", "draw", "draw_two"][stage - 1]
+		"Serenity": return ["heal", "fortify", "heal_three"][stage - 1]
+		"Purpose": return ["progress", "fortify", "rally"][stage - 1]
+		_: return ["fortify", "draw", "refund"][stage - 1]
+
+func _journey_effect_text(effect: String) -> String:
+	return str({"unbreakable":"Gain Unbreakable: cannot be attacked or take combat damage.", "heal_four":"Restore 4 leader defense.", "refund_two":"Restore up to 2 PP.", "rally_two":"Give other allied followers +2/+2.", "attack_two":"Gain +2 Attack.", "progress_two":"Gain 2 Progress.", "recruit_two":"Summon two 1/1 Courage Newcomers if space permits.", "attack":"Gain +1 Attack.", "recruit":"Summon a 1/1 Courage Newcomer if space permits.", "strike":"Deal 2 damage to the enemy leader.", "heal":"Restore 1 leader defense.", "heal_three":"Restore 3 leader defense.", "heal_two":"Restore 2 leader defense.", "heal_allies":"Restore 2 Health to other allied followers.", "rally_attack":"Give other allied followers +1 Attack.", "rally_health":"Give other allied followers +1 Health.", "draw":"Draw a card.", "draw_two":"Draw two cards.", "fortify":"Gain +1 Health.", "progress":"Gain 1 Progress.", "rally":"Give other allied followers +1/+1.", "refund":"Restore up to 1 PP."}.get(effect, ""))
+
+func _journey_resolve_stage(unit: Dictionary, stage: int, player_side: bool) -> void:
+	var effect := _journey_stage_effect(unit, stage)
+	if effect.is_empty(): return
+	var board: Array = player_board if player_side else enemy_board
+	match effect:
+		"attack", "attack_two": unit["attack"] = int(unit.get("attack", 0)) + (2 if effect == "attack_two" else 1)
+		"fortify":
+			unit["max_health"] = int(unit.get("max_health", unit.get("health", 0))) + 1
+			unit["health"] = int(unit.get("health", 0)) + 1
+		"recruit", "recruit_two":
+			for i in range(2 if effect == "recruit_two" else 1):
+				if follower_count(board) >= MAX_BOARD: break
+				var recruit := card("Courage Newcomer",1,1,1,"Courage","Bronze","",0,"","road")
+				recruit["summoned_turn"] = turn_number
+				board.append(recruit)
+				if player_side: player_courage_entered += 1
+				else: enemy_courage_entered += 1
+		"strike":
+			if player_side: enemy_health -= 2
+			else: player_health -= 2
+		"unbreakable": unit["unbreakable"] = true
+		"heal", "heal_two", "heal_three", "heal_four":
+			var amount := int({"heal": 1, "heal_two": 2, "heal_three": 3, "heal_four": 4}[effect])
+			var before := player_health if player_side else enemy_health
+			if player_side: player_health = mini(STARTING_HEALTH, player_health + amount)
+			else: enemy_health = mini(STARTING_HEALTH, enemy_health + amount)
+			if (player_health if player_side else enemy_health) > before: _trigger_on_leader_healed(player_side)
+		"draw", "draw_two":
+			for i in range(2 if effect == "draw_two" else 1):
+				draw_card(player_deck if player_side else enemy_deck, player_hand if player_side else enemy_hand)
+		"progress", "progress_two": add_progress(player_side, 2 if effect == "progress_two" else 1)
+		"rally", "rally_two":
+			var bonus := 2 if effect == "rally_two" else 1
+			for ally in board:
+				if is_same(ally, unit) or bool(ally.get("is_amulet", false)) or int(ally.get("health", 0)) <= 0: continue
+				ally["attack"] = int(ally.get("attack", 0)) + bonus
+				ally["max_health"] = int(ally.get("max_health", ally.get("health", 0))) + bonus
+				ally["health"] = int(ally.get("health", 0)) + bonus
+		"heal_allies", "rally_attack", "rally_health":
+			for ally in board:
+				if is_same(ally, unit) or bool(ally.get("is_amulet", false)) or int(ally.get("health", 0)) <= 0: continue
+				if effect == "rally_attack":
+					ally["attack"] = int(ally.get("attack", 0)) + 1
+				elif effect == "rally_health":
+					ally["max_health"] = int(ally.get("max_health", ally.get("health", 0))) + 1
+					ally["health"] = int(ally.get("health", 0)) + 1
+				else:
+					ally["health"] = mini(int(ally.get("max_health", ally.get("health", 0))), int(ally.get("health", 0)) + 2)
+		"refund", "refund_two":
+			var refund_amount := 2 if effect == "refund_two" else 1
+			if player_side: player_mana = mini(player_max_mana, player_mana + refund_amount)
+			else: enemy_mana = mini(enemy_max_mana, enemy_mana + refund_amount)
+	await show_vfx(_journey_effect_text(effect), area_center(player_side), class_accent_color(str(unit.get("faction", "Neutral"))))
+	check_winner()
+
 func resolve_awakened_ability(follower: Dictionary, player_side: bool) -> void:
 	var faction: String = str(follower.get("faction", "Universal"))
 	if faction == "Serenity":
@@ -3672,8 +3874,10 @@ func start_online_host_match() -> void:
 	player_health=STARTING_HEALTH; enemy_health=STARTING_HEALTH
 	player_mana=0; player_max_mana=0; enemy_mana=0; enemy_max_mana=0; turn_number=0
 	player_momentum=0; enemy_momentum=0; momentum_used_this_turn=false
+	player_courage_destroyed = 0; enemy_courage_destroyed = 0
 	player_hand.clear(); enemy_hand.clear(); player_board.clear(); enemy_board.clear(); player_relapse.clear(); enemy_relapse.clear()
 	phoenix_pending_player = false; phoenix_pending_enemy = false; phoenix_tier_player = 1; phoenix_tier_enemy = 1
+	phoenix_journey_player.clear(); phoenix_journey_enemy.clear()
 	# Reset per-match seq counters so stale-state guards start from zero
 	_online_send_seq = 0; _online_last_applied_seq = 0
 	player_deck = prepare_balanced_draw_order(build_deck_for_mode(selected_class, player_deck_mode))
@@ -3699,6 +3903,7 @@ func serialize_online_state() -> Dictionary:
 		"player_hand":player_hand,"enemy_hand":enemy_hand,
 		"player_board":player_board,"enemy_board":enemy_board,
 		"player_relapse":player_relapse,"enemy_relapse":enemy_relapse,
+		"player_courage_destroyed":player_courage_destroyed,"enemy_courage_destroyed":enemy_courage_destroyed,
 		"player_momentum":player_momentum,"enemy_momentum":enemy_momentum,
 		"player_evolutions_used":player_evolutions_used,"enemy_evolutions_used":enemy_evolutions_used,
 		"selected_class":selected_class,"enemy_class":enemy_class,"game_over":game_over,"turn_owner":online_role if player_turn_active else ("join" if online_role=="host" else "host")
@@ -3723,6 +3928,7 @@ func apply_online_state(remote: Dictionary) -> void:
 	player_deck=remote.get("enemy_deck",[]).duplicate(true); enemy_deck=remote.get("player_deck",[]).duplicate(true)
 	player_hand=remote.get("enemy_hand",[]).duplicate(true); enemy_hand=remote.get("player_hand",[]).duplicate(true)
 	player_board=remote.get("enemy_board",[]).duplicate(true); enemy_board=remote.get("player_board",[]).duplicate(true)
+	player_courage_destroyed = int(remote.get("enemy_courage_destroyed", 0)); enemy_courage_destroyed = int(remote.get("player_courage_destroyed", 0))
 	player_relapse=remote.get("enemy_relapse",[]).duplicate(true); enemy_relapse=remote.get("player_relapse",[]).duplicate(true)
 	player_momentum=int(remote.get("enemy_momentum",0)); enemy_momentum=int(remote.get("player_momentum",0))
 	var remote_player_evos: Array = remote.get("enemy_evolutions_used", [false, false, false, false])
@@ -4728,8 +4934,10 @@ func start_game() -> void:
 	player_mana = 0; player_max_mana = 0; enemy_mana = 0; enemy_max_mana = 0; turn_number = 0
 	player_momentum = 0; enemy_momentum = 0; momentum_used_this_turn = false
 	player_courage_entered = 0; enemy_courage_entered = 0
+	player_courage_destroyed = 0; enemy_courage_destroyed = 0
 	player_hand.clear(); enemy_hand.clear(); player_board.clear(); enemy_board.clear(); player_relapse.clear(); enemy_relapse.clear()
 	phoenix_pending_player = false; phoenix_pending_enemy = false; phoenix_tier_player = 1; phoenix_tier_enemy = 1
+	phoenix_journey_player.clear(); phoenix_journey_enemy.clear()
 	player_deck = prepare_balanced_draw_order(build_deck_for_mode(selected_class, player_deck_mode))
 	enemy_deck = prepare_balanced_draw_order(build_deck_for_mode(enemy_class, enemy_deck_mode))
 	for i in range(4):
@@ -5075,15 +5283,18 @@ func start_player_turn() -> void:
 		else:
 			unit["can_attack"] = true
 		unit["evolved_this_turn"] = false
+		unit["attacked_this_turn"] = false
 	if phoenix_pending_player and not game_over:
 		phoenix_pending_player = false
 		var t := phoenix_tier_player
 		await get_tree().create_timer(0.35).timeout
 		if follower_count(player_board) < MAX_BOARD:
-			var phoenix := _make_phoenix_card(t)
+			var phoenix := _make_phoenix_card(t, phoenix_journey_player)
+			phoenix_journey_player.clear()
 			player_board.append(phoenix)
 			var ph_idx_p := player_board.size() - 1
 			refresh_ui(true, ph_idx_p, true)
+			_phoenix_revive_fx(true, ph_idx_p, t)
 			await show_vfx("LAST WORDS RESOLVED: RISES %d/%d" % [t, t], area_center(true), Color(1.0, 0.72, 0.30))
 			# Milestone evolutions also apply on board-full delayed returns
 			if t in [4, 7, 10]:
@@ -5114,7 +5325,38 @@ func sponsor_in_play(board: Array) -> bool:
 			return true
 	return false
 
-func _make_phoenix_card(tier: int) -> Dictionary:
+# Visual-only resurrection burst; no gameplay state or random draws are changed.
+func _phoenix_revive_fx(player_side: bool, index: int, tier: int) -> void:
+	var area: Control = player_board_area if player_side else enemy_board_area
+	var view := find_card_view_for_board_index(area, index)
+	var center := area_center(player_side)
+	if is_instance_valid(view):
+		center = view.get_global_rect().get_center()
+	var layer := Control.new()
+	layer.mouse_filter = Control.MOUSE_FILTER_IGNORE
+	layer.z_index = 850
+	add_child(layer)
+	center = layer.get_global_transform().affine_inverse() * center
+	var milestone := tier in [4, 7, 10]
+	var tint := Color(1.0, 0.48, 0.12) if tier == 10 else Color(1.0, 0.76, 0.30)
+	_cinematic_evo_burst(layer, center, tint, 3 if milestone else 1, 48 if milestone else 24)
+	for side in [-1, 1]:
+		for i in range(12 if milestone else 6):
+			var feather := Polygon2D.new()
+			feather.polygon = PackedVector2Array([Vector2(0, 0), Vector2(5, -12), Vector2(0, -34), Vector2(-5, -12)])
+			feather.color = tint.lightened(float(i % 3) * 0.18)
+			feather.position = center
+			feather.rotation = float(side) * (0.35 + float(i) * 0.11)
+			layer.add_child(feather)
+			var t := feather.create_tween().set_parallel(true)
+			var spread := 1.4 if milestone else 0.8
+			t.tween_property(feather, "position", center + Vector2(float(side) * (25.0 + i * 13.0), -110.0 + i * 5.0) * spread, 0.8).set_trans(Tween.TRANS_QUAD).set_ease(Tween.EASE_OUT)
+			t.tween_property(feather, "modulate:a", 0.0, 0.9)
+	var cleanup := layer.create_tween()
+	cleanup.tween_interval(1.45)
+	cleanup.tween_callback(layer.queue_free)
+
+func _make_phoenix_card(tier: int, previous: Dictionary = {}) -> Dictionary:
 	var phoenix := card("Phoenix Rising", 1, tier, tier, "Courage", "Legendary", "phoenix_rising", 0,
 		"Last Words: rises immediately at +1/+1. Evolves on the 3rd, 6th, and 9th rise (+2/+2). 9th rise: 3 damage to all. Falls forever after 9 lives.",
 		"star", "jd-125")
@@ -5122,6 +5364,14 @@ func _make_phoenix_card(tier: int) -> Dictionary:
 	phoenix["max_health"]   = tier
 	phoenix["can_attack"]   = false
 	phoenix["summoned_turn"] = turn_number
+	# A new life resets paid progression eligibility and attack history, but
+	# retains the cumulative purchased stat bonuses from earlier lives.
+	var bonus := int(previous.get("phoenix_paid_bonus", 0))
+	phoenix["phoenix_paid_bonus"] = bonus
+	if bonus > 0:
+		phoenix["attack"] += bonus
+		phoenix["health"] += bonus
+		phoenix["max_health"] += bonus
 	return phoenix
 
 ## Deals flat AOE damage to every non-amulet follower on both boards, then
@@ -5345,6 +5595,7 @@ func end_player_turn() -> void:
 	player_attacked_this_turn = false
 	await trigger_daily_progress_end_turn(true)
 	await sponsor_end_turn(true)
+	_wf_unbreakable_end_turn(true)
 	player_turn_active = false
 	if is_instance_valid(slacking_popup):
 		slacking_popup.queue_free()
@@ -5374,7 +5625,8 @@ func swap_perspective() -> void:
 	tmp_array = player_hand; player_hand = enemy_hand; enemy_hand = tmp_array
 	tmp_array = player_board; player_board = enemy_board; enemy_board = tmp_array
 	tmp_array = player_relapse; player_relapse = enemy_relapse; enemy_relapse = tmp_array
-	var tmp_int := player_health; player_health = enemy_health; enemy_health = tmp_int
+	var tmp_int := player_courage_destroyed; player_courage_destroyed = enemy_courage_destroyed; enemy_courage_destroyed = tmp_int
+	tmp_int = player_health; player_health = enemy_health; enemy_health = tmp_int
 	tmp_int = player_mana; player_mana = enemy_mana; enemy_mana = tmp_int
 	tmp_int = player_max_mana; player_max_mana = enemy_max_mana; enemy_max_mana = tmp_int
 	tmp_int = player_momentum; player_momentum = enemy_momentum; enemy_momentum = tmp_int
@@ -5387,7 +5639,9 @@ func show_pass_device_overlay(title_text: String, message: String, callback: Cal
 	busy = true
 	player_turn_active = false
 	overlay.visible = true
-	for child in overlay.get_children(): child.queue_free()
+	for child in overlay.get_children():
+		overlay.remove_child(child)
+		child.queue_free()
 	var panel := Panel.new(); panel.position=Vector2(325,150); panel.size=Vector2(630,420)
 	var st := StyleBoxFlat.new(); st.bg_color=Color(0.015,0.03,0.065,0.985); st.border_color=Color(0.96,0.78,0.30); st.set_border_width_all(4); st.set_corner_radius_all(24); st.shadow_color=Color(0,0,0,0.8); st.shadow_size=18
 	panel.add_theme_stylebox_override("panel",st); overlay.add_child(panel)
@@ -5407,11 +5661,13 @@ func enemy_turn() -> void:
 		var t := phoenix_tier_enemy
 		await get_tree().create_timer(0.35).timeout
 		if follower_count(enemy_board) < MAX_BOARD:
-			var phoenix := _make_phoenix_card(t)
+			var phoenix := _make_phoenix_card(t, phoenix_journey_enemy)
+			phoenix_journey_enemy.clear()
 			phoenix["can_attack"] = false
 			enemy_board.append(phoenix)
 			var ph_idx_e := enemy_board.size() - 1
 			refresh_ui(true, -1, false)
+			_phoenix_revive_fx(false, ph_idx_e, t)
 			await show_vfx("LAST WORDS RESOLVED: RISES %d/%d" % [t, t], area_center(false), Color(1.0, 0.72, 0.30))
 			if t in [4, 7, 10]:
 				phoenix["attack"]     = int(phoenix.get("attack",     0)) + 2
@@ -5439,13 +5695,14 @@ func enemy_turn() -> void:
 		else:
 			unit["can_attack"] = true
 		unit["evolved_this_turn"] = false
+		unit["attacked_this_turn"] = false
 	while true:
 		var best := -1
 		var affordable: Array = []
 		for i in range(enemy_hand.size()):
 			var candidate: Dictionary = enemy_hand[i]
 			var can_fit := bool(candidate.get("is_spell", false)) or follower_count(enemy_board) < MAX_BOARD
-			if can_fit and int(candidate["cost"]) <= enemy_mana:
+			if can_fit and int(candidate["cost"]) <= enemy_mana and _wf_summon_allowed(candidate, false):
 				affordable.append(i)
 				if best == -1 or int(candidate["cost"]) > int(enemy_hand[best]["cost"]): best = i
 		if best == -1: break
@@ -5464,7 +5721,7 @@ func enemy_turn() -> void:
 			refresh_ui()
 			await get_tree().create_timer(0.28).timeout
 			continue
-		unit["can_attack"] = unit["ability"] in ["charge", "charge_storm"]
+		unit["can_attack"] = unit["ability"] in ["charge", "charge_storm", "rush"]
 		unit["summoned_turn"] = turn_number
 		if str(unit.get("faction", "")) == "Courage":
 			enemy_courage_entered += 1
@@ -5486,11 +5743,11 @@ func enemy_turn() -> void:
 			for candidate_index in range(player_board.size()):
 				if not bool(player_board[candidate_index].get("is_amulet", false)):
 					var candidate_text := (str(player_board[candidate_index].get("text", "")) + " " + str(player_board[candidate_index].get("display_text", ""))).to_lower()
-					if not ("cannot be attacked" in candidate_text):
+					if not _attack_target_protected(player_board[candidate_index]):
 						target_index = candidate_index
 						break
 		var attacker_text := (str(attacker.get("text", "")) + " " + str(attacker.get("display_text", "")) + " " + str(attacker.get("ability", ""))).to_lower()
-		if target_index < 0 and bool(attacker.get("evolved_this_turn", false)) and not ("breakthrough" in attacker_text or "storm" in attacker_text):
+		if target_index < 0 and not _journey_can_target_leader(attacker):
 			continue
 		if practice_mode and randf() < PRACTICE_SKIP_ATTACK_CHANCE:
 			continue
@@ -5501,6 +5758,7 @@ func enemy_turn() -> void:
 	enemy_attacked_this_turn = false
 	await trigger_daily_progress_end_turn(false)
 	await sponsor_end_turn(false)
+	_wf_unbreakable_end_turn(false)
 	start_player_turn()
 
 func enemy_use_evolution() -> void:
@@ -5508,24 +5766,24 @@ func enemy_use_evolution() -> void:
 		return
 	if turn_number < 4:
 		return
-	var chosen_cost: int = 0
-	for cost in [4, 3, 2, 1]:
-		if enemy_mana >= cost and not enemy_evolutions_used[cost - 1]:
-			chosen_cost = cost
-			break
-	if chosen_cost == 0:
-		return
 	if practice_mode and randf() < PRACTICE_SKIP_EVOLVE_CHANCE:
 		return
+	var chosen_cost: int = 0
 	var target_index: int = -1
 	var best_attack: int = -1
-	for i in range(enemy_board.size()):
-		if bool(enemy_board[i].get("evolved", false)) or bool(enemy_board[i].get("is_amulet", false)):
+	for cost in [3, 2, 1]:
+		if enemy_mana < cost or enemy_evolutions_used[cost - 1]:
 			continue
-		var current_attack: int = int(enemy_board[i].get("attack", 0))
-		if current_attack > best_attack:
-			best_attack = current_attack
-			target_index = i
+		for i in range(enemy_board.size()):
+			if not _journey_eligible(enemy_board[i], cost):
+				continue
+			var current_attack: int = int(enemy_board[i].get("attack", 0))
+			if current_attack > best_attack:
+				best_attack = current_attack
+				target_index = i
+				chosen_cost = cost
+		if target_index >= 0:
+			break
 	if target_index >= 0:
 		await evolve_follower(target_index, chosen_cost, false)
 		await get_tree().create_timer(0.25).timeout
@@ -5533,6 +5791,9 @@ func enemy_use_evolution() -> void:
 func play_card(index: int) -> void:
 	if game_over or busy or not player_turn_active or index < 0 or index >= player_hand.size(): return
 	var chosen: Dictionary = player_hand[index]
+	if not _wf_summon_allowed(chosen, true):
+		status_label.text = "Requires 10 fallen Courage followers (%d/10)." % player_courage_destroyed
+		return
 	if follower_count(player_board) >= MAX_BOARD and not bool(chosen.get("is_spell", false)) and not bool(chosen.get("is_amulet", false)):
 		status_label.text = "Your board is full."
 		return
@@ -5590,10 +5851,6 @@ func play_card(index: int) -> void:
 			summon_color = Color(1.0, 0.72, 0.12, 1.0)
 			summon_rings = 4
 			summon_sparks = 24
-		elif summon_rarity == "Signature Gold":
-			summon_color = Color(1.0, 0.90, 0.30, 1.0)
-			summon_rings = 5
-			summon_sparks = 30
 		elif summon_rarity == "Epic":
 			summon_color = Color(0.65, 0.30, 1.0, 1.0)
 			summon_rings = 6
@@ -5698,6 +5955,7 @@ func request_strategic_collapse_choice() -> int:
 	spell_choice_result = -1
 	overlay.visible = true
 	for child in overlay.get_children():
+		overlay.remove_child(child)
 		child.queue_free()
 	var panel := Panel.new()
 	panel.position = Vector2(310, 175)
@@ -5720,14 +5978,19 @@ func request_strategic_collapse_choice() -> int:
 	damage.text = "DEAL 5 TO ALL ENEMY FOLLOWERS"
 	damage.position = Vector2(70, 115)
 	damage.size = Vector2(520, 70)
-	damage.pressed.connect(func(): spell_choice_result = 0)
+	damage.pressed.connect(func():
+		if spell_choice_result < 0:
+			spell_choice_result = 0)
 	panel.add_child(damage)
 	var bounce := Button.new()
 	bounce.text = "RETURN ENEMIES WITH 5 OR LESS ATTACK"
 	bounce.position = Vector2(70, 215)
 	bounce.size = Vector2(520, 70)
-	bounce.pressed.connect(func(): spell_choice_result = 1)
+	bounce.pressed.connect(func():
+		if spell_choice_result < 0:
+			spell_choice_result = 1)
 	panel.add_child(bounce)
+	damage.grab_focus()
 	while spell_choice_result < 0:
 		await get_tree().process_frame
 	overlay.visible = false
@@ -5739,8 +6002,33 @@ func _wf_lyra_own_turn(player_side: bool) -> int:
 		return ceili(float(turn_number) / 2.0)
 	return turn_number + (1 if not player_side and not player_goes_first else 0)
 
+func _wf_summon_allowed(unit: Dictionary, player_side: bool) -> bool:
+	if str(unit.get("id", "")).to_upper() != "JD-212":
+		return true
+	return (player_courage_destroyed if player_side else enemy_courage_destroyed) >= 10
+
+func _wf_unbreakable_end_turn(player_side: bool) -> void:
+	var board: Array = player_board if player_side else enemy_board
+	for source in board:
+		if str(source.get("ability", "")) != "unbreakable": continue
+		for ally in board:
+			if is_same(source, ally) or bool(ally.get("is_amulet", false)): continue
+			ally["attack"] = int(ally.get("attack", 0)) + 1
+			ally["health"] = int(ally.get("health", 0)) + 1
+			ally["max_health"] = int(ally.get("max_health", 0)) + 1
+
 func resolve_on_play(unit: Dictionary, player_side: bool) -> void:
 	var ability := str(unit.get("ability", "")); var amount := int(unit.get("amount", 0))
+	if ability == "unbreakable":
+		var allies: Array = player_board if player_side else enemy_board
+		for i in range(2):
+			if follower_count(allies) >= MAX_BOARD: break
+			var recruit := card("Courage Newcomer",1,1,1,"Courage","Bronze","",0,"","road")
+			recruit["summoned_turn"] = turn_number
+			allies.append(recruit)
+			if player_side: player_courage_entered += 1
+			else: enemy_courage_entered += 1
+		refresh_ui()
 	if ability in ["walking_free", "rally_the_free", "hope_platinum", "serenity_platinum"]:
 		await play_signature_voice(str(unit.get("name", "")), player_side, false)
 		if ability != "hope_platinum":
@@ -6272,6 +6560,10 @@ func _strip_evolution_for_revival(follower: Dictionary) -> Dictionary:
 	# upgrade to the card -- a follower coming back from the Relapse Zone
 	# returns as its base, non-evolved self, the same as a fresh copy of
 	# that card would be.
+	follower.erase("journey_stage")
+	follower.erase("journey_turn")
+	follower.erase("journey_attack_granted")
+	follower.erase("rise_together_rewarded")
 	var base := _fresh_base_card(str(follower.get("name", "")), str(follower.get("faction", "")))
 	if base.is_empty():
 		# No definition found (e.g. a one-off Training/story card) -- there's
@@ -6359,12 +6651,21 @@ func card_clicked(index: int, player_side: bool) -> void:
 			return
 		if index >= 0 and index < enemy_board.size():
 			var target_text := (str(enemy_board[index].get("text", "")) + " " + str(enemy_board[index].get("display_text", ""))).to_lower()
-			if "cannot be attacked" in target_text:
+			if _attack_target_protected(enemy_board[index]):
 				status_label.text = "%s cannot be attacked." % str(enemy_board[index].get("name", "That follower"))
 				return
 		var guard := first_guard_index(enemy_board)
 		if guard >= 0 and index != guard: status_label.text = "A Protector must be attacked first."; return
 		await perform_player_attack(index)
+
+func _journey_can_target_leader(unit: Dictionary) -> bool:
+	if int(unit.get("summoned_turn", -1)) != turn_number:
+		return true
+	var ability := str(unit.get("ability", "")).to_lower()
+	var text := (str(unit.get("text", "")) + " " + str(unit.get("display_text", "")) + " " + ability).to_lower()
+	if ability in ["charge", "charge_storm"] or "breakthrough" in text or "storm" in text:
+		return true
+	return not (bool(unit.get("evolved_this_turn", false)) or ability == "rush")
 
 func leader_clicked(player_side: bool) -> void:
 	if player_side or selected_attacker < 0 or busy or not player_turn_active: return
@@ -6372,14 +6673,8 @@ func leader_clicked(player_side: bool) -> void:
 	if first_guard_index(enemy_board) >= 0: status_label.text = "A Protector must be attacked first."; return
 	if selected_attacker >= player_board.size(): return
 	var attacker: Dictionary = player_board[selected_attacker]
-	var effect_text := (str(attacker.get("text", "")) + " " + str(attacker.get("display_text", "")) + " " + str(attacker.get("ability", ""))).to_lower()
-	# Evolving only blocks a leader attack when the follower ALSO has summoning
-	# sickness (i.e. it was played this same turn) and lacks Storm/Breakthrough.
-	# A follower that has been on the field since an earlier turn keeps its
-	# right to attack the leader when it evolves, storm or not.
-	var summoned_this_turn := int(attacker.get("summoned_turn", -1)) == turn_number
-	if bool(attacker.get("evolved_this_turn", false)) and summoned_this_turn and not ("breakthrough" in effect_text or "storm" in effect_text):
-		status_label.text = "A follower that evolved this turn can attack followers, not the enemy leader."
+	if not _journey_can_target_leader(attacker):
+		status_label.text = "This follower can only attack enemy followers this turn."
 		return
 	await perform_player_attack(-1)
 
@@ -6395,11 +6690,14 @@ func perform_player_attack(target_index: int) -> void:
 	# summoned_turn this blocked Rush followers from ever attacking the
 	# leader again, on every later turn as well.
 	var summoned_this_turn := int(attacker_data.get("summoned_turn", -1)) == turn_number
-	if ability == "rush" and target_index < 0 and summoned_this_turn: status_label.text = "Rush can only attack enemy allies this turn."; busy = false; refresh_ui(); return
+	if target_index < 0 and not _journey_can_target_leader(attacker_data): status_label.text = "Rush can only attack enemy allies this turn."; busy = false; refresh_ui(); return
 	await animate_attack(attacker_index, target_index, true)
 	busy = false; refresh_ui()
 
 func animate_attack(attacker_index: int, target_index: int, player_side: bool) -> void:
+	var targets: Array = enemy_board if player_side else player_board
+	if target_index >= 0 and (target_index >= targets.size() or _attack_target_protected(targets[target_index])):
+		return
 	if attacker_index < 0: return
 	var area: Control = player_board_area if player_side else enemy_board_area
 	var view: CardView = find_card_view_for_board_index(area, attacker_index)
@@ -6496,7 +6794,10 @@ func resolve_combat(attacker_index: int, target_index: int, player_side: bool) -
 	var attack_board := player_board if player_side else enemy_board
 	var defend_board := enemy_board if player_side else player_board
 	if attacker_index < 0 or attacker_index >= attack_board.size(): return
+	if target_index >= 0 and (target_index >= defend_board.size() or _attack_target_protected(defend_board[target_index])):
+		return
 	var attacker: Dictionary = attack_board[attacker_index]; attacker["can_attack"] = false
+	attacker["attacked_this_turn"] = true
 	if player_side: player_attacked_this_turn = true
 	else: enemy_attacked_this_turn = true
 	if target_index < 0:
@@ -6531,7 +6832,7 @@ func resolve_combat(attacker_index: int, target_index: int, player_side: bool) -
 		# Combat damage is simultaneous. Snapshot both attack values first,
 		# then calculate and store each unit's remaining defense explicitly.
 		var attacker_damage: int = int(attacker.get("attack", 0))
-		var defender_damage: int = int(defender.get("attack", 0))
+		var defender_damage: int = 0 if _is_unbreakable(attacker) else int(defender.get("attack", 0))
 		var defender_remaining: int = int(defender.get("health", 0)) - attacker_damage
 		var attacker_remaining: int = int(attacker.get("health", 0)) - defender_damage
 		# Confrontation: any follower this unit damages is destroyed outright.
@@ -6618,6 +6919,9 @@ func destroy_unit(board: Array, index: int, player_side: bool, specifically_targ
 		else:
 			enemy_health = min(STARTING_HEALTH, enemy_health + heal_amount)
 		await show_vfx("SPONSEE LEGACY +%d" % heal_amount, area_center(player_side), Color(0.45,1.0,0.62))
+	if str(dead.get("faction", "")) == "Courage" and not bool(dead.get("is_amulet", false)):
+		if player_side: player_courage_destroyed += 1
+		else: enemy_courage_destroyed += 1
 	if str(dead.get("ability", "")) == "phoenix_rising" and not bool(dead.get("was_banished", false)) and not bool(dead.get("was_transformed", false)):
 		var tier := int(dead.get("phoenix_tier", 1))
 		var area_ph: Control = player_board_area if player_side else enemy_board_area
@@ -6638,7 +6942,7 @@ func destroy_unit(board: Array, index: int, player_side: bool, specifically_targ
 			# 3rd return=tier 4, 6th=tier 7, 9th=tier 10 (ascension milestones)
 			var is_milestone := new_tier in [4, 7, 10]
 			if follower_count(board) < MAX_BOARD:
-				var phoenix := _make_phoenix_card(new_tier)
+				var phoenix := _make_phoenix_card(new_tier, dead)
 				board.append(phoenix)
 				var ph_idx := board.size() - 1
 				var rise_col := Color(1.0, 0.40, 0.12) if new_tier == 10 else \
@@ -6647,6 +6951,7 @@ func destroy_unit(board: Array, index: int, player_side: bool, specifically_targ
 								("LAST WORDS: ASCENDS  %d/%d" % [new_tier, new_tier] if is_milestone else \
 								 "LAST WORDS: RISES  %d/%d" % [new_tier, new_tier])
 				refresh_ui(true, ph_idx, true)
+				_phoenix_revive_fx(player_side, ph_idx, new_tier)
 				await show_vfx(rise_msg, area_center(player_side), rise_col)
 				# Auto-evolve on 3rd / 6th / 9th return (+2/+2)
 				if is_milestone:
@@ -6665,8 +6970,12 @@ func destroy_unit(board: Array, index: int, player_side: bool, specifically_targ
 					await _phoenix_board_aoe(3)
 			else:
 				# Board full — defer to start of next turn as a fallback
-				if player_side: phoenix_pending_player = true; phoenix_tier_player = new_tier
-				else:           phoenix_pending_enemy  = true; phoenix_tier_enemy  = new_tier
+				if player_side:
+					phoenix_pending_player = true; phoenix_tier_player = new_tier
+					phoenix_journey_player = dead.duplicate(true)
+				else:
+					phoenix_pending_enemy = true; phoenix_tier_enemy = new_tier
+					phoenix_journey_enemy = dead.duplicate(true)
 				await show_vfx("LAST WORDS: RISES NEXT TURN  %d/%d" % [new_tier, new_tier],
 							   area_center(player_side), Color(1.0, 0.65, 0.25))
 		refresh_ui()
@@ -6692,9 +7001,17 @@ func destroy_unit(board: Array, index: int, player_side: bool, specifically_targ
 		for i in range(int(dead.get("amount", 1))): draw_card(player_deck if player_side else enemy_deck, player_hand if player_side else enemy_hand)
 		await show_vfx("FINAL BREATH", area.global_position + Vector2(275, 45), Color(0.78, 0.55, 1.0))
 
+# Explicit runtime keyword; legacy untargetable followers retain their protection.
+func _is_unbreakable(unit: Dictionary) -> bool:
+	return bool(unit.get("unbreakable", false)) or str(unit.get("ability", "")) == "unbreakable"
+
+func _attack_target_protected(unit: Dictionary) -> bool:
+	var rules := (str(unit.get("text", "")) + " " + str(unit.get("display_text", ""))).to_lower()
+	return bool(unit.get("is_amulet", false)) or _is_unbreakable(unit) or "cannot be attacked" in rules
+
 func first_guard_index(board: Array) -> int:
 	for i in range(board.size()):
-		if bool(board[i].get("is_amulet", false)):
+		if _attack_target_protected(board[i]):
 			continue
 		if str(board[i].get("ability", "")) in ["guard", "guard_heal", "guard_heal_buff", "guard_protect", "rise_together"]: return i
 	return -1
@@ -7144,6 +7461,8 @@ func show_game_over(title_text: String, subtitle: String, player_won: bool, rewa
 	result_bg.modulate = Color(0.40, 0.40, 0.48)
 	result_bg.mouse_filter = Control.MOUSE_FILTER_IGNORE
 	game_over_layer.add_child(result_bg)
+	result_bg.mouse_filter = Control.MOUSE_FILTER_STOP
+	display_layout.cover(result_bg)
 	var port_w := 490.0; var port_h := 720.0
 
 	# Soft left-side bg so the portrait has its own "stage"
@@ -7267,7 +7586,7 @@ func show_game_over(title_text: String, subtitle: String, player_won: bool, rewa
 	title_lbl.mouse_filter = Control.MOUSE_FILTER_IGNORE
 	game_over_layer.add_child(title_lbl)
 
-	var title_tween := create_tween().set_parallel(true)
+	var title_tween := create_tween().bind_node(title_lbl).set_parallel(true)
 	title_tween.set_trans(Tween.TRANS_BACK).set_ease(Tween.EASE_OUT)
 	title_tween.tween_property(title_lbl, "scale", Vector2.ONE, 0.55)
 	title_tween.tween_property(title_lbl, "modulate:a", 1.0, 0.28)
@@ -7369,6 +7688,58 @@ func show_game_over(title_text: String, subtitle: String, player_won: bool, rewa
 	if player_won:
 		spawn_sparkle_burst(Vector2(215, 360), 28 if CardView.graphics_quality >= 1 else 10,
 			[gold, Color.WHITE, accent.lightened(0.35)], game_over_layer, 135.0)
+
+	# Premium result reveal: bounded, cosmetic only; buttons remain usable.
+	if player_won:
+		lv.position += Vector2(-32, 0)
+		lv.modulate.a = 0.0
+		var portrait_reveal := create_tween().bind_node(lv).set_parallel(true)
+		portrait_reveal.tween_property(lv, "position", Vector2(5, 20), 0.85).set_trans(Tween.TRANS_CUBIC).set_ease(Tween.EASE_OUT)
+		portrait_reveal.tween_property(lv, "modulate:a", 1.0, 0.65)
+		for item in [badge, lname, sub_lbl, sep, play_btn, menu_btn]:
+			var element := item as Control
+			element.modulate.a = 0.0
+			var reveal := create_tween().bind_node(element)
+			reveal.tween_property(element, "modulate:a", 1.0, 0.45).set_delay(0.18 if element == badge else 0.48)
+		# Expanding golden halo, drawn with native geometry (no new assets).
+		var halo := Line2D.new()
+		halo.position = Vector2(cx + cw * 0.5, 197)
+		halo.width = 3.0
+		halo.default_color = gold
+		halo.closed = true
+		for i in range(64):
+			var angle := TAU * float(i) / 64.0
+			halo.add_point(Vector2(cos(angle) * 155.0, sin(angle) * 52.0))
+		halo.scale = Vector2(0.35, 0.35)
+		game_over_layer.add_child(halo)
+		var pulse := create_tween().bind_node(halo).set_parallel(true)
+		pulse.tween_property(halo, "scale", Vector2(1.8, 1.8), 0.85).set_trans(Tween.TRANS_CUBIC).set_ease(Tween.EASE_OUT)
+		pulse.tween_property(halo, "modulate:a", 0.0, 0.85)
+		pulse.chain().tween_callback(halo.queue_free)
+		# A brief sweep of gold across the title, clipped to its own bounds.
+		var sheen := Shader.new()
+		sheen.code = """shader_type canvas_item;
+render_mode unshaded;
+uniform float sweep = -0.4;
+void fragment() {
+    vec4 base = COLOR;
+    float band = 1.0 - smoothstep(0.0, 0.16, abs(UV.x + UV.y * 0.22 - sweep));
+    COLOR = vec4(mix(base.rgb, vec3(1.0, 0.98, 0.83), band * 0.85), base.a);
+}"""
+		# Apply to a separate decorative rule rather than the font atlas.
+		var rule := ColorRect.new()
+		rule.position = Vector2(cx, 309)
+		rule.size = Vector2(cw, 2)
+		rule.color = Color(0.55, 0.34, 0.09, 0.85)
+		rule.mouse_filter = Control.MOUSE_FILTER_IGNORE
+		var material := ShaderMaterial.new()
+		material.shader = sheen
+		rule.material = material
+		game_over_layer.add_child(rule)
+		var shine := create_tween().bind_node(rule)
+		# Shader uniforms are animated through their setter, not a property path.
+		shine.tween_interval(0.25)
+		shine.tween_method(func(value: float): material.set_shader_parameter("sweep", value), -0.4, 1.4, 0.95)
 
 	# Cinematic fade-in
 	var fade := create_tween().bind_node(game_over_layer)
@@ -7763,10 +8134,10 @@ func refresh_ui(animate_new: bool = false, new_index: int = -1, new_player_side:
 	safe_set_text(hand_count_label, "HAND  %d/%d" % [player_hand.size(), MAX_HAND])
 	safe_set_text(_player_deck_count_label, "DECK  %d" % player_deck.size())
 	var evolutions_left := 0
-	for used in player_evolutions_used:
-		if not used:
+	for i in range(3):
+		if not player_evolutions_used[i]:
 			evolutions_left += 1
-	safe_set_text(evolution_count_label, "%d/%d EVOLUTIONS LEFT" % [evolutions_left, player_evolutions_used.size()])
+	safe_set_text(evolution_count_label, "%d/3 STAGES LEFT" % evolutions_left)
 	safe_set_text(momentum_button, "⚡ MOMENTUM  ·  %d CHARGE%s" % [player_momentum, "" if player_momentum == 1 else "S"])
 	safe_set_disabled(momentum_button, not player_turn_active or momentum_used_this_turn or player_momentum <= 0 or busy or game_over)
 	safe_set_text(momentum_label, "Opponent Momentum: %d" % enemy_momentum)
@@ -7787,7 +8158,12 @@ func refresh_ui(animate_new: bool = false, new_index: int = -1, new_player_side:
 		var evolution_button: Button = evolution_buttons[i]
 		if not is_instance_valid(evolution_button):
 			continue
-		evolution_button.disabled = game_over or busy or player_evolutions_used[i] or player_mana < (i + 1) or player_board.is_empty() or not player_turn_active or turn_number < 4
+		var eligible := false
+		for unit in player_board:
+			if _journey_eligible(unit, i + 1):
+				eligible = true
+				break
+		evolution_button.disabled = not eligible or game_over or busy or player_evolutions_used[i] or player_mana < (i + 1) or player_board.is_empty() or not player_turn_active or turn_number < 4
 		if player_evolutions_used[i]:
 			# Spent rune: gone cold — checkmark stays, glow and scale drop out.
 			evolution_button.text = "✓\n%d" % (i + 1)
@@ -7856,7 +8232,7 @@ func show_card_details(card_data: Dictionary) -> void:
 	# gameplay state and never provides Play/Attack buttons.
 	close_card_details()
 	card_detail_panel = Panel.new()
-	card_detail_panel.position = Vector2(get_viewport_rect().size.x - 390.0, 92.0)
+	card_detail_panel.position = Vector2(1280.0 - 390.0, 92.0)
 	card_detail_panel.size = Vector2(360.0, 610.0)
 	# Was 5000 -- over Godot's CanvasItem z_index cap of 4096, which silently
 	# fails to apply (see the game_over_layer fix for the full explanation).
@@ -7908,6 +8284,12 @@ func show_card_details(card_data: Dictionary) -> void:
 					full_effect = extra
 				else:
 					full_effect += "\n\n" + extra
+	if not bool(card_data.get("is_amulet", false)) and not bool(card_data.get("is_spell", false)) and int(card_data.get("health", 0)) > 0 and str(card_data.get("ability", "")) != "phoenix_rising" and str(card_data.get("name", "")) != "Phoenix Rising":
+		for stage in range(1, 4):
+			var stage_text := _journey_effect_text(_journey_stage_effect(card_data, stage))
+			if stage == 1 and str(card_data.get("ability", "")) == "rise_together": stage_text = "Trigger Rise Together."
+			if not stage_text.is_empty():
+				full_effect += "\n\n%s: %s" % [EVOLUTION_TIER_NAMES[stage - 1], stage_text]
 	var scroll := ScrollContainer.new()
 	scroll.position = Vector2(28, 307)
 	scroll.size = Vector2(304, 190)
@@ -8017,7 +8399,6 @@ func _on_attack_drag_update(card_index: int, _context: String, global_pos: Vecto
 		"Bronze": attack_drag_line.default_color = Color(0.80, 0.45, 0.20, 0.90)
 		"Silver": attack_drag_line.default_color = Color(0.82, 0.88, 0.95, 0.95)
 		"Gold": attack_drag_line.default_color = Color(1.0, 0.78, 0.12, 1.0)
-		"Signature Gold": attack_drag_line.default_color = Color(1.0, 0.90, 0.30, 1.0)
 		"Epic": attack_drag_line.default_color = Color(0.55, 0.30, 1.0, 1.0)
 		"Legendary": attack_drag_line.default_color = Color(1.0, 0.28, 0.85, 1.0)
 		"Platinum": attack_drag_line.default_color = Color(0.35, 0.90, 1.0, 1.0)
@@ -8041,14 +8422,15 @@ func _on_attack_drag_update(card_index: int, _context: String, global_pos: Vecto
 		if not (child is CardView):
 			continue
 		var is_valid: bool = (guard_idx < 0 or child.card_index == guard_idx) \
-			and not bool(enemy_board[mini(child.card_index, enemy_board.size() - 1)].get("is_amulet", false))
+			and child.card_index >= 0 and child.card_index < enemy_board.size() \
+			and not _attack_target_protected(enemy_board[child.card_index])
 		if not is_valid:
 			child.modulate = Color(0.50, 0.50, 0.50)
 		else:
 			var hovered: bool = Rect2(child.global_position, child.size * child.scale).grow(8.0).has_point(global_pos)
 			child.modulate = Color(1.55, 1.25, 0.55) if hovered else Color(1.0, 1.0, 1.0)
 	if is_instance_valid(enemy_leader):
-		if guard_idx >= 0:
+		if guard_idx >= 0 or not _journey_can_target_leader(player_board[card_index]):
 			enemy_leader.modulate = Color(0.50, 0.50, 0.50)
 		else:
 			var lhov: bool = Rect2(enemy_leader.global_position, enemy_leader.size).has_point(global_pos)

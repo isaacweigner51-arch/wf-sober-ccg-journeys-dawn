@@ -2313,5 +2313,17 @@
     "max_copies": 3,
     "is_amulet": true,
     "type": "Amulet"
+  },
+  {
+    "id": "JD-212",
+    "name": "The Unbreakable",
+    "class": "Courage",
+    "rarity": "Legendary",
+    "cost": 8,
+    "attack": 5,
+    "health": 5,
+    "effect": "Requires 10 allied Courage followers destroyed this match. Unbreakable: Cannot be attacked or take combat damage. On Play: Summon two 1/1 Courage Newcomers. End of Turn: Give all other allied followers +1/+1.",
+    "ability": "unbreakable",
+    "max_copies": 1
   }
 ]

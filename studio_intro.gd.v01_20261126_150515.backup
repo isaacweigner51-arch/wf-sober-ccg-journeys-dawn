@@ -1,0 +1,135 @@
+extends Control
+
+const NEXT_SCENE := "res://main.tscn"
+const GOLD := Color("e9c478")
+const LOGO := preload("res://assets/studio_intro/studio_logo.png")
+const LANDSCAPE := preload("res://assets/studio_intro/dawn_landscape.jpg")
+const SLEEVE := preload("res://assets/studio_intro/journeys_dawn.jpg")
+var elapsed: float = 0.0
+var leaving: bool = false
+var rng := RandomNumberGenerator.new()
+var motes: Array[Vector2] = []
+var logo: TextureRect
+var landscape: TextureRect
+var sleeve: TextureRect
+var phrase: Label
+var title_text: Label
+var subtitle: Label
+var skip_hint: Label
+var shade: ColorRect
+
+func _ready() -> void:
+	mouse_filter = Control.MOUSE_FILTER_IGNORE
+	rng.seed = 4827
+	for i in range(65):
+		motes.append(Vector2(rng.randf(), rng.randf()))
+	landscape = make_image(LANDSCAPE, true)
+	shade = ColorRect.new()
+	shade.color = Color(0.015, 0.025, 0.05, 0.48)
+	shade.mouse_filter = Control.MOUSE_FILTER_IGNORE
+	add_child(shade)
+	shade.set_anchors_and_offsets_preset(Control.PRESET_FULL_RECT)
+	logo = make_image(LOGO, false)
+	sleeve = make_image(SLEEVE, false)
+	phrase = make_label("Every journey begins with a choice.", 36)
+	title_text = make_label("WALKING FREE CCG", 58)
+	subtitle = make_label("JOURNEY’S DAWN", 32)
+	skip_hint = make_label("Click or press any key to skip", 16)
+	skip_hint.modulate.a = 0.65
+	resized.connect(layout_intro)
+	layout_intro()
+	var audio := get_node_or_null("/root/AudioManager")
+	if audio != null and audio.has_method("play_home_music"):
+		audio.call("play_home_music")
+	update_intro()
+
+func make_image(tex: Texture2D, cover: bool) -> TextureRect:
+	var node := TextureRect.new()
+	node.texture = tex
+	node.expand_mode = TextureRect.EXPAND_IGNORE_SIZE
+	node.stretch_mode = TextureRect.STRETCH_KEEP_ASPECT_COVERED if cover else TextureRect.STRETCH_KEEP_ASPECT_CENTERED
+	node.mouse_filter = Control.MOUSE_FILTER_IGNORE
+	add_child(node)
+	return node
+
+func make_label(value: String, font_size: int) -> Label:
+	var node := Label.new()
+	node.text = value
+	node.horizontal_alignment = HORIZONTAL_ALIGNMENT_CENTER
+	node.vertical_alignment = VERTICAL_ALIGNMENT_CENTER
+	node.mouse_filter = Control.MOUSE_FILTER_IGNORE
+	node.add_theme_font_size_override("font_size", font_size)
+	node.add_theme_color_override("font_color", GOLD)
+	node.add_theme_color_override("font_shadow_color", Color.BLACK)
+	node.add_theme_constant_override("shadow_offset_y", 3)
+	add_child(node)
+	return node
+
+func place(node: Control, x: float, y: float, w: float, h: float) -> void:
+	node.position = Vector2(x * size.x, y * size.y)
+	node.size = Vector2(w * size.x, h * size.y)
+
+func layout_intro() -> void:
+	place(landscape, 0, 0, 1, 1)
+	place(logo, 0.12, 0.10, 0.76, 0.78)
+	place(sleeve, 0.06, 0.09, 0.36, 0.79)
+	place(phrase, 0.04, 0.36, 0.92, 0.22)
+	place(title_text, 0.42, 0.31, 0.56, 0.16)
+	place(subtitle, 0.42, 0.47, 0.56, 0.12)
+	place(skip_hint, 0.05, 0.92, 0.90, 0.06)
+	var factor: float = minf(size.x / 1280.0, size.y / 720.0)
+	phrase.add_theme_font_size_override("font_size", maxi(12, int(36 * factor)))
+	title_text.add_theme_font_size_override("font_size", maxi(12, int(43 * factor)))
+	subtitle.add_theme_font_size_override("font_size", maxi(12, int(32 * factor)))
+	skip_hint.add_theme_font_size_override("font_size", maxi(12, int(16 * factor)))
+
+func envelope(start: float, end: float, fade: float = 0.65) -> float:
+	return clampf(minf((elapsed - start) / fade, (end - elapsed) / fade), 0.0, 1.0)
+
+func update_intro() -> void:
+	logo.modulate.a = envelope(0.0, 3.4)
+	landscape.modulate.a = envelope(2.8, 13.0, 1.0)
+	phrase.modulate.a = envelope(3.3, 7.0)
+	sleeve.modulate.a = envelope(6.7, 13.0)
+	title_text.modulate.a = envelope(7.0, 13.0)
+	subtitle.modulate.a = envelope(7.5, 13.0)
+	shade.color.a = 0.48 if elapsed > 2.8 else 0.0
+	queue_redraw()
+
+func _process(delta: float) -> void:
+	if leaving:
+		return
+	elapsed += delta
+	update_intro()
+	if elapsed >= 13.0:
+		finish()
+
+func _draw() -> void:
+	draw_rect(Rect2(Vector2.ZERO, size), Color("080b13"))
+	var opacity: float = envelope(0.0, 13.0)
+	for i in range(motes.size()):
+		var p: Vector2 = motes[i]
+		var y: float = fposmod(p.y - elapsed * (0.012 + float(i % 5) * 0.003), 1.0)
+		var alpha: float = (0.2 + 0.18 * sin(elapsed * 1.7 + float(i))) * opacity
+		draw_circle(Vector2(p.x * size.x, y * size.y), 1.0 + float(i % 3), Color(0.95, 0.73, 0.35, alpha))
+
+func _input(event: InputEvent) -> void:
+	if leaving:
+		return
+	if (event is InputEventKey and event.pressed and not event.echo) or (event is InputEventMouseButton and event.pressed) or (event is InputEventJoypadButton and event.pressed) or (event is InputEventScreenTouch and event.pressed):
+		get_viewport().set_input_as_handled()
+		finish()
+
+func finish() -> void:
+	if leaving:
+		return
+	leaving = true
+	var path: String = NEXT_SCENE
+	if path.begins_with("uid://"):
+		path = ResourceUID.get_id_path(ResourceUID.text_to_id(path))
+	var err: Error = get_tree().change_scene_to_file(path)
+	if err != OK:
+		leaving = false
+		elapsed = 10.0
+		skip_hint.text = "Unable to open original startup scene. Restore the installer backup."
+		set_process(false)
