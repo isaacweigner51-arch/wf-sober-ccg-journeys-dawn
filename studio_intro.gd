@@ -11,7 +11,9 @@ func _ready() -> void:
 	add_child(background)
 	background.set_anchors_and_offsets_preset(Control.PRESET_FULL_RECT)
 	video = VideoStreamPlayer.new()
-	video.stream = load("res://assets/studio_intro/studio_signature.ogv") as VideoStream
+	const VIDEO_PATH := "res://assets/studio_intro/studio_signature.ogv"
+	if ResourceLoader.exists(VIDEO_PATH, "VideoStream"):
+		video.stream = load(VIDEO_PATH) as VideoStream
 	video.expand = true
 	video.mouse_filter = Control.MOUSE_FILTER_IGNORE
 	video.volume_db = -80.0

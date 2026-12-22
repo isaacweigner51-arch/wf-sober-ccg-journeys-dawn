@@ -39,6 +39,12 @@ var fetched_pending_packs: int = 0
 const SESSION_PATH := "user://supabase_session.json"
 var player_class := "Hope"
 var player_deck_mode := "custom"
+var player_card_ids: Array = []
+var _room_epoch := 0
+var _room_poll_inflight := false
+var _battle_handoff_active := false
+var _handoff_queue: Array[Dictionary] = []
+var _match_start_received := false
 var last_action_id := 0
 var poll_elapsed := 0.0
 var request_busy := false
@@ -409,23 +415,57 @@ func connect_service(_url: String = "") -> void:
     connecting = true
     _authenticate_anonymously()
 
-func disconnect_service() -> void:
-    connected = false
-    connecting = false
+func abandon_room() -> void:
+    # Local cancellation only. Server room expiry/membership are unchanged.
+    _room_epoch += 1
     room_code = ""
     room_id = ""
     role = ""
     last_action_id = 0
+    last_lobby_signature = ""
     match_start_sent = false
     battle_begin_sent = false
+    _match_start_received = false
+    _sync_seq = 0
+    poll_elapsed = 0.0
+    _room_poll_inflight = false
+    player_card_ids.clear()
+    _battle_handoff_active = false
+    _handoff_queue.clear()
+
+func disconnect_service() -> void:
+    connected = false
+    connecting = false
+    abandon_room()
+
+func begin_battle_handoff() -> void:
+    _battle_handoff_active = true
+    _handoff_queue.clear()
+
+func complete_battle_handoff() -> void:
+    _battle_handoff_active = false
+    var queued := _handoff_queue.duplicate(true)
+    _handoff_queue.clear()
+    for payload in queued:
+        game_message.emit(payload)
+
+func _dispatch_game_message(payload: Dictionary) -> void:
+    if _battle_handoff_active:
+        _handoff_queue.append(payload.duplicate(true))
+    else:
+        game_message.emit(payload)
 
 func _process(delta: float) -> void:
-    if not connected or room_id.is_empty() or request_busy:
+    if not connected or room_id.is_empty() or request_busy or _room_poll_inflight:
         return
     poll_elapsed += delta
     if poll_elapsed >= POLL_INTERVAL:
         poll_elapsed = 0.0
-        _poll_room_and_actions()
+        var epoch := _room_epoch
+        _room_poll_inflight = true
+        await _poll_room_and_actions()
+        if epoch == _room_epoch:
+            _room_poll_inflight = false
 
 func _headers(authenticated := true, prefer := "") -> PackedStringArray:
     var h := PackedStringArray([
@@ -460,7 +500,7 @@ func _request(method: int, path: String, body: Variant = null, authenticated := 
         request_busy = false
         var err_msg := "HTTP request failed to start: %s (code %d)" % [error_string(request_error), request_error]
         network_error.emit(err_msg)
-        return {"ok": false, "status": 0, "error": err_msg}
+        return {"ok": false, "status": 0, "data": null, "text": err_msg, "error": err_msg}
 
     var completed: Array = await http_request.request_completed
     http_request.queue_free()
@@ -501,7 +541,7 @@ func _request(method: int, path: String, body: Variant = null, authenticated := 
     var parsed: Variant = null
     if not text.is_empty():
         parsed = JSON.parse_string(text)
-    return {"ok": status >= 200 and status < 300, "status": status, "data": parsed, "text": text}
+    return {"ok": godot_result == 0 and status >= 200 and status < 300, "status": status, "data": parsed, "text": text if godot_result == 0 else godot_result_name + ": " + text}
 
 func _authenticate_anonymously() -> void:
     var result := await _request(HTTPClient.METHOD_POST, "/auth/v1/signup", {}, false)
@@ -535,20 +575,30 @@ func _error_text(result: Dictionary) -> String:
         return str(result.data.get("message", result.data.get("error_description", result.data.get("error", result.text))))
     return str(result.text)
 
-func create_room(chosen_class: String, chosen_deck_mode: String = "custom") -> void:
+func create_room(chosen_class: String, chosen_deck_mode: String = "custom", card_ids: Array = []) -> void:
+    abandon_room()
+    var epoch := _room_epoch
+    player_card_ids = card_ids.duplicate()
     player_class = chosen_class
     player_deck_mode = chosen_deck_mode
     var result := await _request(HTTPClient.METHOD_POST, "/rest/v1/rpc/create_private_room", {})
+    if epoch != _room_epoch: return
     if not result.ok:
-        network_error.emit("Could not create room: %s" % _error_text(result))
+        network_error.emit("Could not create room (HTTP %d): %s" % [result.status, _error_text(result)])
         return
-    var rows: Array = result.data if result.data is Array else []
+    var rows: Array = result.data if result.data is Array else ([result.data] if result.data is Dictionary else [])
     if rows.is_empty() or not (rows[0] is Dictionary):
         network_error.emit("Supabase created no room record.")
         return
     room_id = str(rows[0].get("room_id", ""))
     room_code = str(rows[0].get("room_code", ""))
+    if room_id.is_empty() or room_code.length() != 6 or not room_code.is_valid_int():
+        room_id = ""
+        room_code = ""
+        network_error.emit("Room service returned an invalid room ID or code.")
+        return
     role = "host"
+    last_lobby_signature = ""
     last_action_id = 0
     # Reset per-match state so a host who plays a second match doesn't inherit
     # battle_begin_sent=true from the previous one (which would permanently
@@ -557,22 +607,35 @@ func create_room(chosen_class: String, chosen_deck_mode: String = "custom") -> v
     battle_begin_sent = false
     _sync_seq = 0
     print("NET create_room: room_id=%s room_code=%s flags_reset=true" % [room_id, room_code])
-    await _save_class_to_room()
+    var saved := await _save_class_to_room()
+    if epoch != _room_epoch: return
+    if not saved:
+        room_id = ""
+        return
     room_created.emit(room_code)
 
-func join_room(code: String, chosen_class: String, chosen_deck_mode: String = "custom") -> void:
+func join_room(code: String, chosen_class: String, chosen_deck_mode: String = "custom", card_ids: Array = []) -> void:
+    abandon_room()
+    var epoch := _room_epoch
+    player_card_ids = card_ids.duplicate()
     player_class = chosen_class
     player_deck_mode = chosen_deck_mode
     var clean_code := code.strip_edges().to_upper()
     var result := await _request(HTTPClient.METHOD_POST, "/rest/v1/rpc/join_private_room", {"code":clean_code})
+    if epoch != _room_epoch: return
     if not result.ok:
-        network_error.emit("Could not join room: %s" % _error_text(result))
+        network_error.emit("Could not join room (HTTP %d): %s" % [result.status, _error_text(result)])
         return
     room_id = str(result.data)
     if room_id.begins_with("\""):
         room_id = room_id.trim_prefix("\"").trim_suffix("\"")
     room_code = clean_code
+    if room_id.is_empty() or room_id == "<null>":
+        room_id = ""
+        network_error.emit("Room service returned no room ID.")
+        return
     role = "join"
+    last_lobby_signature = ""
     last_action_id = 0
     # Same reset as create_room: a player who joins a second room shouldn't
     # carry over match_start_sent / battle_begin_sent from a previous game.
@@ -580,21 +643,34 @@ func join_room(code: String, chosen_class: String, chosen_deck_mode: String = "c
     battle_begin_sent = false
     _sync_seq = 0
     print("NET join_room: room_id=%s room_code=%s flags_reset=true" % [room_id, room_code])
-    await _save_class_to_room()
+    var saved := await _save_class_to_room()
+    if epoch != _room_epoch: return
+    if not saved:
+        room_id = ""
+        return
     room_joined.emit(room_code)
 
-func _save_class_to_room() -> void:
+func _save_class_to_room() -> bool:
     if room_id.is_empty():
-        return
+        return false
+    var epoch := _room_epoch
     var field := "host_deck" if role == "host" else "guest_deck"
-    var body := {field:{"class":player_class,"deck_mode":player_deck_mode}}
-    await _request(HTTPClient.METHOD_PATCH, "/rest/v1/game_rooms?id=eq.%s" % room_id, body, true, "return=minimal")
+    var body := {field:{"class":player_class,"deck_mode":player_deck_mode,"card_ids":player_card_ids}}
+    var result := await _request(HTTPClient.METHOD_PATCH, "/rest/v1/game_rooms?id=eq.%s" % room_id, body, true, "return=minimal")
+    if epoch != _room_epoch: return false
+    if not result.ok:
+        network_error.emit("Could not save room deck (HTTP %d): %s" % [result.status, _error_text(result)])
+    return bool(result.ok)
 
 func set_ready(chosen_class: String, chosen_deck_mode: String = "custom") -> void:
+    if room_id.is_empty(): return
+    var epoch := _room_epoch
     player_class = chosen_class
     player_deck_mode = chosen_deck_mode
-    await _save_class_to_room()
+    if not await _save_class_to_room(): return
+    if epoch != _room_epoch: return
     var result := await _request(HTTPClient.METHOD_PATCH, "/rest/v1/room_members?room_id=eq.%s&user_id=eq.%s" % [room_id,user_id], {"is_ready":true}, true, "return=minimal")
+    if epoch != _room_epoch: return
     if not result.ok:
         network_error.emit("Could not mark ready: %s" % _error_text(result))
 
@@ -629,6 +705,7 @@ func send_mulligan_done(state: Dictionary) -> void:
 func _insert_action(action_type: String, payload: Dictionary) -> void:
     if room_id.is_empty():
         return
+    var epoch := _room_epoch
     var action_number := int(Time.get_unix_time_from_system() * 1000.0) * 1000 + randi_range(0,999)
     var body := {
         "room_id":room_id,
@@ -638,30 +715,40 @@ func _insert_action(action_type: String, payload: Dictionary) -> void:
         "payload":payload
     }
     var result := await _request(HTTPClient.METHOD_POST, "/rest/v1/match_actions", body, true, "return=representation")
+    if epoch != _room_epoch: return
     if not result.ok:
         network_error.emit("Could not send match action: %s" % _error_text(result))
 
 func _poll_room_and_actions() -> void:
+    var epoch := _room_epoch
+    if room_id.is_empty(): return
     var room_result := await _request(HTTPClient.METHOD_GET, "/rest/v1/game_rooms?id=eq.%s&select=*" % room_id)
+    if epoch != _room_epoch: return
     if room_result.ok:
         var rooms: Array = room_result.data if room_result.data is Array else []
         if not rooms.is_empty() and rooms[0] is Dictionary:
             await _handle_room_row(rooms[0])
+    if epoch != _room_epoch: return
     var actions_result := await _request(HTTPClient.METHOD_GET, "/rest/v1/match_actions?room_id=eq.%s&id=gt.%d&select=*&order=id.asc" % [room_id,last_action_id])
+    if epoch != _room_epoch: return
     if actions_result.ok:
         var actions: Array = actions_result.data if actions_result.data is Array else []
         for action in actions:
+            if epoch != _room_epoch: return
             if action is Dictionary:
                 last_action_id = maxi(last_action_id, int(action.get("id",0)))
                 if str(action.get("actor_id","")) == user_id:
                     continue
                 _handle_action(action)
-    if role == "host":
+    if epoch != _room_epoch: return
+    if role == "host" and not battle_begin_sent:
         await _host_check_mulligans()
 
 func _handle_room_row(room: Dictionary) -> void:
+    var epoch := _room_epoch
     var members_result := await _request(HTTPClient.METHOD_GET, "/rest/v1/room_members?room_id=eq.%s&select=*" % room_id)
-    var members: Array = members_result.data if members_result.ok and members_result.data is Array else []
+    if epoch != _room_epoch or not members_result.ok: return
+    var members: Array = members_result.data if members_result.data is Array else []
     var ready_count := 0
     for member in members:
         if member is Dictionary and bool(member.get("is_ready",false)):
@@ -670,28 +757,47 @@ func _handle_room_row(room: Dictionary) -> void:
     if signature != last_lobby_signature:
         last_lobby_signature = signature
         lobby_updated.emit({"room":room_code,"players":members.size(),"ready":ready_count})
+    if epoch != _room_epoch: return
     if role == "host" and members.size() == 2 and ready_count == 2 and not match_start_sent:
-        match_start_sent = true
         var host_data: Dictionary = room.get("host_deck", {}) if room.get("host_deck", {}) is Dictionary else {}
         var guest_data: Dictionary = room.get("guest_deck", {}) if room.get("guest_deck", {}) is Dictionary else {}
+        # Poll may have read the room just before the guest saved their deck.
+        # Wait for both metadata records rather than launching with defaults.
+        if host_data.is_empty() or guest_data.is_empty(): return
+        match_start_sent = true
         var seed_value := randi_range(1,2000000000)
-        await _request(HTTPClient.METHOD_PATCH, "/rest/v1/game_rooms?id=eq.%s" % room_id, {"status":"playing","turn_number":0}, true, "return=minimal")
-        await _insert_action_await("match_start", {
+        var status := await _request(HTTPClient.METHOD_PATCH, "/rest/v1/game_rooms?id=eq.%s" % room_id, {"status":"playing","turn_number":0}, true, "return=minimal")
+        if epoch != _room_epoch: return
+        if not status.ok:
+            match_start_sent = false
+            network_error.emit("Could not start room. Create a fresh room.")
+            return
+        var sent := await _insert_action_await("match_start", {
             "seed":seed_value,
             "host_class":str(host_data.get("class","Hope")),
             "guest_class":str(guest_data.get("class","Courage")),
             "host_deck_mode":str(host_data.get("deck_mode","custom")),
-            "guest_deck_mode":str(guest_data.get("deck_mode","custom"))
+            "guest_deck_mode":str(guest_data.get("deck_mode","custom")),
+            "host_card_ids":host_data.get("card_ids",[]),
+            "guest_card_ids":guest_data.get("card_ids",[])
         })
+        if epoch == _room_epoch and not sent: match_start_sent = false
 
-func _insert_action_await(action_type: String, payload: Dictionary) -> void:
+func _insert_action_await(action_type: String, payload: Dictionary) -> bool:
+    if room_id.is_empty(): return false
+    var epoch := _room_epoch
     var action_number := int(Time.get_unix_time_from_system() * 1000.0) * 1000 + randi_range(0,999)
-    await _request(HTTPClient.METHOD_POST, "/rest/v1/match_actions", {
+    var result := await _request(HTTPClient.METHOD_POST, "/rest/v1/match_actions", {
         "room_id":room_id,"actor_id":user_id,"action_number":action_number,
         "action_type":action_type,"payload":payload
     }, true, "return=representation")
+    if epoch != _room_epoch: return false
+    if not result.ok:
+        network_error.emit("Could not send %s: %s" % [action_type,_error_text(result)])
+        return false
     if action_type == "match_start":
         _emit_match_start(payload)
+    return true
 
 func _handle_action(action: Dictionary) -> void:
     var action_type := str(action.get("action_type",""))
@@ -701,7 +807,7 @@ func _handle_action(action: Dictionary) -> void:
         "match_start":
             _emit_match_start(payload)
         "game":
-            game_message.emit(payload)
+            _dispatch_game_message(payload)
         "mulligan_done":
             # We must NOT run a full apply_online_state here: the sender's
             # serialised state contains their copy of OUR hand (the original
@@ -716,7 +822,7 @@ func _handle_action(action: Dictionary) -> void:
                     (ms.get("player_hand", []) as Array).size(),
                     (ms.get("player_deck", []) as Array).size()
                 ])
-                game_message.emit({
+                _dispatch_game_message({
                     "event": "mulligan_sync",
                     "enemy_hand": ms.get("player_hand", []),
                     "enemy_deck": ms.get("player_deck", [])
@@ -725,9 +831,11 @@ func _handle_action(action: Dictionary) -> void:
                 print("NET _handle_action: mulligan_done — empty state, skipping mulligan_sync")
         "battle_begin":
             print("NET _handle_action: battle_begin first_role=%s" % str(payload.get("first_role","host")))
-            game_message.emit({"event":"battle_begin","first_role":str(payload.get("first_role","host"))})
+            _dispatch_game_message({"event":"battle_begin","first_role":str(payload.get("first_role","host"))})
 
 func _emit_match_start(payload: Dictionary) -> void:
+    if _match_start_received: return
+    _match_start_received = true
     var host_class := str(payload.get("host_class","Hope"))
     var guest_class := str(payload.get("guest_class","Courage"))
     match_started.emit({
@@ -735,6 +843,10 @@ func _emit_match_start(payload: Dictionary) -> void:
         "role":role,
         "your_class":host_class if role == "host" else guest_class,
         "opponent_class":guest_class if role == "host" else host_class,
+        "your_deck_mode":str(payload.get("host_deck_mode" if role == "host" else "guest_deck_mode", "custom")),
+        "opponent_deck_mode":str(payload.get("guest_deck_mode" if role == "host" else "host_deck_mode", "custom")),
+        "your_card_ids":payload.get("host_card_ids" if role == "host" else "guest_card_ids", []),
+        "opponent_card_ids":payload.get("guest_card_ids" if role == "host" else "host_card_ids", []),
         "seed":int(payload.get("seed",1))
     })
 
@@ -742,7 +854,9 @@ func _host_check_mulligans() -> void:
     if battle_begin_sent or room_id.is_empty():
         print("NET _host_check_mulligans: SKIP battle_begin_sent=%s room_empty=%s" % [str(battle_begin_sent), str(room_id.is_empty())])
         return
+    var epoch := _room_epoch
     var result := await _request(HTTPClient.METHOD_GET, "/rest/v1/match_actions?room_id=eq.%s&action_type=eq.mulligan_done&select=actor_id" % room_id)
+    if epoch != _room_epoch: return
     if not result.ok or not (result.data is Array):
         print("NET _host_check_mulligans: DB query failed ok=%s" % str(result.ok))
         return
@@ -754,6 +868,9 @@ func _host_check_mulligans() -> void:
     if actors.size() >= 2:
         print("NET _host_check_mulligans: BOTH READY → inserting battle_begin (first_role=host)")
         battle_begin_sent = true
-        await _insert_action_await("battle_begin", {"first_role":"host"})
-        print("NET _host_check_mulligans: battle_begin inserted — emitting locally for host")
-        game_message.emit({"event":"battle_begin","first_role":"host"})
+        var sent := await _insert_action_await("battle_begin", {"first_role":"host"})
+        if epoch != _room_epoch: return
+        if not sent:
+            battle_begin_sent = false
+            return
+        _dispatch_game_message({"event":"battle_begin","first_role":"host"})

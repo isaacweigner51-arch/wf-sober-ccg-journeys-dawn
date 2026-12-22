@@ -34,19 +34,93 @@ func _load_path(path: String) -> Texture2D:
 	if _cache.has(path):
 		return _cache[path] as Texture2D
 	var exists: bool = ResourceLoader.exists(path, "Texture2D")
-	print("[CardArt] path=%s  ResourceLoader.exists=%s" % [path, exists])
 	if not exists:
 		return null
 	var t := load(path) as Texture2D
 	if t != null:
+		if _cache.size() >= 48:
+			_cache.erase(_cache.keys()[0])
 		_cache[path] = t
 	return t
+
+# Battle-generated portraits are separate from collectible IDs and stats.
+func token_key(cd: Dictionary) -> String:
+	var name_key := str(cd.get("name", "")).strip_edges().to_lower()
+	match name_key:
+		"courage volunteer": return "courage_volunteer"
+		"courage newcomer": return "courage_newcomer"
+		"inspired volunteer": return "inspired_volunteer"
+		"sponsee":
+			if str(cd.get("rarity", "")) == "Token" or bool(cd.get("is_sponsee", false)):
+				return "sponsee"
+		"newcomer":
+			if str(cd.get("faction", "")) == "Hope": return "hope_newcomer"
+			if str(cd.get("display_text", "")).begins_with("A transformed"): return "transformed_newcomer"
+	return ""
+
+func _token_portrait(key: String) -> Texture2D:
+	# Dedicated portraits can be installed later without another code change.
+	var dedicated := _load_path("res://assets/cards/tokens/%s.png" % key)
+	if dedicated != null:
+		return dedicated
+	# Interim portraits from the existing illustrated catalog.
+	var ids: Dictionary = {"courage_volunteer": "jd-186", "courage_newcomer": "jd-150", "inspired_volunteer": "jd-160", "sponsee": "jd-078", "hope_newcomer": "jd-192", "transformed_newcomer": "jd-061"}
+	var id: String = str(ids.get(key, ""))
+	for extension in ["png", "jpg", "jpeg"]:
+		var texture := _load_path("res://assets/cards/full/%s.%s" % [id, extension])
+		if texture != null:
+			return texture
+	return null
 
 # ── public API ────────────────────────────────────────────────────────────────
 
 # resolve(cd) is the only function callers should use.
 # Pass any card Dictionary — collection, hand, pack pull, deck preview.
+# Visual state is derived from synchronized card data, not a local animation flag.
+func evolution_art_key(cd: Dictionary) -> String:
+	var id := str(cd.get("id", "")).strip_edges().to_lower()
+	if not id.begins_with("jd-"):
+		_ensure_catalog()
+		id = str(_name_to_id.get(str(cd.get("name", "")).strip_edges().to_lower(), ""))
+	var token := token_key(cd)
+	if not token.is_empty(): id = token
+	if id.is_empty(): return ""
+	if id == "jd-125":
+		var tier := int(cd.get("phoenix_tier", 1))
+		if tier >= 10: return id + "-rise9"
+		if tier >= 7: return id + "-rise6"
+		if tier >= 4: return id + "-rise3"
+	if bool(cd.get("evolved", false)): return id + "-evolved"
+	return ""
+
+func resolve_evolution(cd: Dictionary) -> Texture2D:
+	var key := evolution_art_key(cd)
+	if key.is_empty(): return null
+	for ext in ["png", "jpg", "jpeg"]:
+		var path := "res://assets/cards/evolved/%s.%s" % [key, ext]
+		if ResourceLoader.exists(path, "Texture2D"):
+			var texture := _load_path(path)
+			if texture != null: return texture
+	return null
+
 func resolve(cd: Dictionary) -> Texture2D:
+	# Academy examples use illustration aliases, never collectible IDs.
+	if cd.has("training_portrait") and str(cd.get("rarity", "")) == "Training":
+		var portrait := str(cd.get("training_portrait", "")).strip_edges().to_lower()
+		if portrait.begins_with("jd-"):
+			for ext in ["png", "jpg", "jpeg"]:
+				var training_texture := _load_path("res://assets/cards/full/%s.%s" % [portrait, ext])
+				if training_texture != null:
+					return training_texture
+		var training_seed := absi(str(cd.get("name", "Training")).hash()) % 16
+		return load("res://assets/cards/art_%02d.png" % training_seed) as Texture2D
+	var evolved_art := resolve_evolution(cd)
+	if evolved_art != null: return evolved_art
+	var key := token_key(cd)
+	if not key.is_empty():
+		var portrait := _token_portrait(key)
+		if portrait != null:
+			return portrait
 	# Step 1 — "id" field is already a JD-### catalog string.
 	var card_id: String = str(cd.get("id", "")).strip_edges().to_lower()
 	if card_id == "jd-196":

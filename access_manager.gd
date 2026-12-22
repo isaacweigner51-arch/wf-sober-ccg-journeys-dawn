@@ -40,6 +40,11 @@ func sign_out() -> void:
     role_changed.emit(current_role)
 
 func authenticate(pin: String) -> void:
+    # A local PIN is only an editor/debug convenience. Release access
+    # must come from the authenticated service role, not a client PIN.
+    if not OS.is_debug_build():
+        authentication_finished.emit(false, "Use an authorized account to access test tools.")
+        return
     pin = pin.strip_edges()
     if pin.is_empty():
         authentication_finished.emit(false, "Enter the 4-digit owner PIN.")

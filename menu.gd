@@ -25,7 +25,7 @@ func _load_profile_cfg_for_partial_write() -> ConfigFile:
 	if err != OK and FileAccess.file_exists(SAVE_PATH):
 		return null
 	return cfg
-const APP_VERSION := "0.5.7"
+const APP_VERSION := "0.9.3"
 const BUILD_NAME := ""
 const CLASSES := ["Hope", "Courage", "Serenity", "Purpose"]
 const RARITIES := ["Bronze", "Silver", "Gold", "Epic", "Legendary", "Signature Platinum"]
@@ -752,6 +752,9 @@ var _db_cost_filter   := -1    # -1 = all costs; 7 = "7+"
 var _db_rarity_filter := ""    # "" = all rarities
 var _db_type_filter   := ""    # "" = all types
 var _db_search_text   := ""
+var _db_page := 0
+const DB_PAGE_SIZE := 8
+const DB_CARD_SIZE := Vector2(164, 218)
 # When true, the collection/crafting binder only shows cards the player
 # doesn't yet own at their copy limit -- the direct answer to "which card do
 # I craft with these Vials I just earned?" without scrolling past cards
@@ -784,6 +787,28 @@ var online_status: Label
 var online_selected_class := "Hope"
 var online_selected_deck_mode := "custom"
 var online_hosting := false
+var _online_pending := false
+var _online_waiting := false
+var _online_host_button: Button
+var _online_join_button: Button
+var _vs_lobby_active := false
+var _vs_launching := false
+var _vs_skip_requested := false
+var _vs_join_code := ""
+var _vs_selected_ids: Array = []
+var _vs_class_buttons: Array[Button] = []
+var _vs_deck_picker: OptionButton
+var _vs_portrait: TextureRect
+var _vs_leader_name: Label
+var _vs_leader_desc: Label
+var _vs_deck_detail: Label
+var _vs_room_label: Label
+var _vs_counts: Label
+var _vs_copy_button: Button
+var _vs_cancel_button: Button
+var _vs_intro_status: Label
+var _vs_intro_progress: ProgressBar
+var _vs_skip_button: Button
 var launch_status: Label
 var launch_email: LineEdit
 var launch_password: LineEdit
@@ -831,43 +856,41 @@ var display_layout = preload("res://display_layout.gd").new()
 func _ready() -> void:
 	display_layout.attach(self)
 	randomize()
+	cards = load_cards()
+	if cards.is_empty():
+		_show_catalog_unavailable()
+		return
 	ensure_home_music()
-	# Fast-path back into the Academy when returning from a tutorial battle —
-	# reads the flag that _tutorial_complete() writes, skips the launch screen,
-	# and shows the next lesson immediately.
+	if not NetworkManager.connected_to_service.is_connected(_on_online_connected):
+		NetworkManager.connected_to_service.connect(_on_online_connected)
+	if not NetworkManager.room_created.is_connected(_on_online_room_created):
+		NetworkManager.room_created.connect(_on_online_room_created)
+	if not NetworkManager.room_joined.is_connected(_on_online_room_joined):
+		NetworkManager.room_joined.connect(_on_online_room_joined)
+	if not NetworkManager.lobby_updated.is_connected(_on_online_lobby_updated):
+		NetworkManager.lobby_updated.connect(_on_online_lobby_updated)
+	if not NetworkManager.match_started.is_connected(_on_online_match_started):
+		NetworkManager.match_started.connect(_on_online_match_started)
+	if not NetworkManager.network_error.is_connected(_on_online_error):
+		NetworkManager.network_error.connect(_on_online_error)
+	# Academy battle returns are receipts for a specific lesson, not a blind increment.
 	var _tut_cfg := ConfigFile.new()
-	if _tut_cfg.load(NetworkManager.scoped_state_path("battle_setup")) == OK \
-			and str(_tut_cfg.get_value("battle","mode","")) == "tutorial" \
-			and bool(_tut_cfg.get_value("tutorial","lesson_complete",false)):
-		var _saved_step: int = int(_tut_cfg.get_value("tutorial","saved_step",-1))
-		_tut_cfg.set_value("tutorial","lesson_complete",false)
-		_tut_cfg.save(NetworkManager.scoped_state_path("battle_setup"))
-		cards = load_cards()
+	var _tut_path := NetworkManager.scoped_state_path("battle_setup")
+	if _tut_cfg.load(_tut_path) == OK and str(_tut_cfg.get_value("battle", "mode", "")) == "tutorial" and (bool(_tut_cfg.get_value("tutorial", "lesson_complete", false)) or bool(_tut_cfg.get_value("tutorial", "return_pending", false))):
 		load_profile()
-		# ── Academy lesson-completion fast path ─────────────────────────────
-		# Three cases on return from a battle lesson:
-		#  1. Replay (saved_step >= 0): restore the real step and return to the
-		#     Academy menu — do NOT advance progress.
-		#  2. Already graduated (academy_complete = true): return to the Academy
-		#     menu so the player can see their progress.
-		#  3. First-time completion: call complete_academy_lesson_once() which
-		#     advances academy_step, saves, and navigates to show_recovery_academy().
-		print("ACADEMY RETURN: user=%s step=%d academy_complete=%s saved_step=%d" % [
-			NetworkManager.user_id, academy_step, str(academy_complete), _saved_step])
-		if _saved_step >= 0:
-			# Replay path: restore the real step; don't advance progress.
-			print("ACADEMY RETURN: replay mode — restoring step=%d, returning to academy menu" % _saved_step)
-			academy_step = _saved_step
-			_academy_replay_step = -1
-			show_recovery_academy()
-		elif academy_complete:
-			# Graduated player finishing a free-play — return to academy menu.
-			print("ACADEMY RETURN: already complete — returning to academy menu")
-			show_recovery_academy()
+		var legacy_map := {0:0,1:1,2:2,3:3,4:4,5:6,6:9,7:5,8:7}
+		var expected := int(_tut_cfg.get_value("tutorial", "academy_step", legacy_map.get(int(_tut_cfg.get_value("tutorial", "lesson", -1)), -1)))
+		var replay := int(_tut_cfg.get_value("tutorial", "saved_step", -1)) >= 0
+		var completed := bool(_tut_cfg.get_value("tutorial", "lesson_complete", false))
+		var consume := true
+		if completed and not replay and not academy_complete and academy_step == expected:
+			consume = complete_academy_lesson_once(expected)
 		else:
-			# First-time completion: advance step, save, navigate to academy.
-			print("ACADEMY RETURN: advancing step=%d via complete_academy_lesson_once" % academy_step)
-			complete_academy_lesson_once(academy_step)
+			show_recovery_academy()
+		if consume:
+			_tut_cfg.set_value("tutorial", "lesson_complete", false)
+			_tut_cfg.set_value("tutorial", "return_pending", false)
+			_tut_cfg.save(_tut_path)
 		return
 	# Fast-path back to Home after a normal battle — skip login since the
 	# player is already authenticated. Flag written by _return_to_main_menu()
@@ -889,18 +912,6 @@ func _ready() -> void:
 		BillingManager.purchase_failed.connect(_on_billing_purchase_failed)
 	if not BillingManager.products_updated.is_connected(_on_billing_products_updated):
 		BillingManager.products_updated.connect(_on_billing_products_updated)
-	if not NetworkManager.connected_to_service.is_connected(_on_online_connected):
-		NetworkManager.connected_to_service.connect(_on_online_connected)
-	if not NetworkManager.room_created.is_connected(_on_online_room_created):
-		NetworkManager.room_created.connect(_on_online_room_created)
-	if not NetworkManager.room_joined.is_connected(_on_online_room_joined):
-		NetworkManager.room_joined.connect(_on_online_room_joined)
-	if not NetworkManager.lobby_updated.is_connected(_on_online_lobby_updated):
-		NetworkManager.lobby_updated.connect(_on_online_lobby_updated)
-	if not NetworkManager.match_started.is_connected(_on_online_match_started):
-		NetworkManager.match_started.connect(_on_online_match_started)
-	if not NetworkManager.network_error.is_connected(_on_online_error):
-		NetworkManager.network_error.connect(_on_online_error)
 	if not NetworkManager.account_authenticated.is_connected(_on_launch_auth_result):
 		NetworkManager.account_authenticated.connect(_on_launch_auth_result)
 	if not NetworkManager.cloud_save_loaded.is_connected(_on_cloud_save_loaded):
@@ -911,6 +922,24 @@ func _ready() -> void:
 	if NetworkManager.connected and not NetworkManager.access_token.is_empty():
 		launch_status.text = "Restoring account session..."
 		NetworkManager.validate_saved_session()
+
+func _show_catalog_unavailable() -> void:
+	launch_screen_active = true
+	clear_screen()
+	var backdrop := ColorRect.new()
+	backdrop.color = Color("101827")
+	backdrop.mouse_filter = Control.MOUSE_FILTER_IGNORE
+	root_layer.add_child(backdrop)
+	display_layout.cover(backdrop)
+	var p := Panel.new()
+	p.position = Vector2(290, 200)
+	p.size = Vector2(700, 320)
+	p.add_theme_stylebox_override("panel", style(GOLD_COLOR, 18))
+	root_layer.add_child(p)
+	centered_label("JOURNEY’S DAWN", Vector2(28, 28), Vector2(644, 50), 32, p).add_theme_color_override("font_color", GOLD_COLOR)
+	centered_label("Game content could not be loaded", Vector2(28, 96), Vector2(644, 45), 24, p)
+	centered_label("Your profile has not been changed. Restart after restoring or reinstalling the complete game files.", Vector2(45, 163), Vector2(610, 110), 19, p)
+	push_error("Production content gate: data/cards.json is missing, empty, or invalid.")
 
 func show_launch_screen() -> void:
 	_cloud_safe_to_upload = false
@@ -993,9 +1022,9 @@ func show_launch_screen() -> void:
 	root_layer.add_child(right)
 
 	# Game branding
-	var title_lbl := centered_label("WALKING FREE CCG", Vector2(20, 70), Vector2(617, 54), 34, right)
+	var title_lbl := centered_label("JOURNEYS DAWN", Vector2(20, 70), Vector2(617, 54), 34, right)
 	title_lbl.add_theme_color_override("font_color", GOLD_COLOR)
-	var sub_lbl := centered_label("JOURNEY'S DAWN", Vector2(20, 126), Vector2(617, 32), 20, right)
+	var sub_lbl := centered_label("RECOVERY CARD GAME", Vector2(20, 126), Vector2(617, 32), 18, right)
 	sub_lbl.add_theme_color_override("font_color", Color(0.76, 0.83, 0.96))
 
 	# Gold separator
@@ -1135,11 +1164,20 @@ func load_cards() -> Array:
 	if file == null:
 		return []
 	var parsed = JSON.parse_string(file.get_as_text())
-	return parsed if parsed is Array else []
+	var normalized: Array = []
+	if parsed is Array:
+		for entry in parsed:
+			if entry is Dictionary:
+				normalized.append(CardView.normalize_card(entry))
+	return normalized
+
+const JDProgression = preload("res://progression.gd")
+var jd_progress: Dictionary = {}
 
 func load_profile() -> void:
 	var cfg := ConfigFile.new()
 	cfg.load(SAVE_PATH)
+	jd_progress = JDProgression.period(cfg)
 	editing_deck_slot_idx = -1
 	saved_deck = []
 	gold_balance = int(cfg.get_value("economy", "gold", 0))
@@ -1235,7 +1273,12 @@ func _current_week_key() -> String:
 	return str(int(Time.get_unix_time_from_system() / 604800.0))
 
 func save_profile() -> void:
-	var cfg := ConfigFile.new()
+	# Preserve Story, Recovery Road, pending rewards, and future sections.
+	var cfg := _load_profile_cfg_for_partial_write()
+	if cfg == null:
+		push_error("Profile save blocked: existing profile could not be read. Progress was not overwritten.")
+		return
+	cfg.set_value("progression", "state", jd_progress)
 	cfg.set_value("economy", "gold", gold_balance)
 	cfg.set_value("economy", "dust", dust_balance)
 	cfg.set_value("economy", "packs", pack_inventory)
@@ -1272,7 +1315,9 @@ func save_profile() -> void:
 	cfg.set_value("deck_slots", "slots", deck_slots)
 	cfg.set_value("deck_slots", "last_trial_idx", last_trial_deck_idx)
 	cfg.set_value("deck_slots", "last_battle_idx", last_battle_deck_idx)
-	cfg.save(SAVE_PATH)
+	if cfg.save(SAVE_PATH) != OK:
+		push_error("Profile save failed. Cloud upload blocked to protect progress.")
+		return
 	# Fire-and-forget cloud backup. Runs after this frame so the local save
 	# always lands first; silently skipped when not signed in.
 	_queue_cloud_upload.call_deferred()
@@ -1366,6 +1411,7 @@ func _serialize_profile_for_cloud() -> Dictionary:
 		deck_slots[editing_deck_slot_idx]["cards"] = saved_deck.duplicate()
 		deck_slots[editing_deck_slot_idx]["class"] = selected_deck_class
 	return {
+		"progression": {"state": jd_progress},
 		"economy": {"gold": gold_balance, "dust": dust_balance, "packs": pack_inventory},
 		"packs": {"opened": packs_opened, "platinum_pity": platinum_pity, "legendary_pity": legendary_pity},
 		"profile": {"class": selected_class},
@@ -1710,7 +1756,7 @@ func style(border := GOLD_COLOR, radius := 12) -> StyleBoxFlat:
 	s.set_border_width_all(2)
 	s.set_corner_radius_all(radius)
 	s.shadow_color = Color(0,0,0,0.65)
-	s.shadow_size = 8
+	s.shadow_size = 4
 	return s
 
 # A handful of call sites want an actual solid highlight chip (a filled CTA
@@ -1740,14 +1786,28 @@ func class_color(name: String) -> Color:
 		"Purpose": return Color(0.80,0.58,0.20)
 		_: return Color(0.55,0.80,0.55)
 
+func _production_button_skin(fill: Color, edge: Color, outline: bool = false) -> StyleBoxFlat:
+	var skin := StyleBoxFlat.new()
+	skin.bg_color = fill
+	skin.border_color = edge
+	skin.set_border_width_all(2)
+	skin.set_corner_radius_all(9)
+	skin.draw_center = not outline
+	return skin
+
 func button(text_value: String, pos: Vector2, size_value: Vector2, callback: Callable, parent: Control = root_layer) -> Button:
 	var b := Button.new()
 	b.text = text_value
 	b.position = pos
 	b.size = size_value
 	b.add_theme_font_size_override("font_size", ui_font_size(18))
-	b.add_theme_stylebox_override("normal", style(Color(0.55,0.45,0.22), 9))
-	b.add_theme_stylebox_override("hover", style(GOLD_COLOR, 9))
+	b.add_theme_stylebox_override("normal", _production_button_skin(Color("142238"), Color("75623f")))
+	b.add_theme_stylebox_override("hover", _production_button_skin(Color("243750"), GOLD_COLOR))
+	b.add_theme_stylebox_override("pressed", _production_button_skin(Color("101b2b"), GOLD_COLOR))
+	b.add_theme_stylebox_override("disabled", _production_button_skin(Color("141a24"), Color("414b5b")))
+	b.add_theme_stylebox_override("focus", _production_button_skin(Color.TRANSPARENT, Color("e9efff"), true))
+	b.add_theme_color_override("font_disabled_color", Color("a0a9b8"))
+	b.mouse_default_cursor_shape = Control.CURSOR_POINTING_HAND
 	b.pressed.connect(callback)
 	parent.add_child(b)
 	return b
@@ -1776,8 +1836,8 @@ func label(text_value: String, pos: Vector2, size_value: Vector2, font_size := 1
 
 func header(title: String, subtitle: String) -> void:
 	var p := Panel.new(); p.position=Vector2(22,16); p.size=Vector2(1236,76); p.add_theme_stylebox_override("panel",style()); root_layer.add_child(p)
-	var t := label(title,Vector2(24,8),Vector2(760,38),30,p); t.add_theme_color_override("font_color",GOLD_COLOR)
-	label(subtitle,Vector2(26,48),Vector2(900,25),15,p)
+	var t := label(title,Vector2(24,3),Vector2(760,42),25,p); t.add_theme_color_override("font_color",GOLD_COLOR)
+	label(subtitle,Vector2(26,48),Vector2(900,25),14,p)
 	button("HOME",Vector2(1080,17),Vector2(125,48),show_home,p)
 
 func currency_bar() -> void:
@@ -1820,14 +1880,14 @@ func show_home() -> void:
 	root_layer.add_child(top)
 
 	
-	label("WALKING FREE CCG", Vector2(16, 8), Vector2(330, 28), 21, top).add_theme_color_override("font_color", GOLD_COLOR)
+	label("JOURNEYS DAWN", Vector2(16, 8), Vector2(330, 28), 21, top).add_theme_color_override("font_color", GOLD_COLOR)
 	# Subtitle: always shows class, appends gamer ID when set so player knows who's signed in.
 	var _dn := str(NetworkManager.account_profile.get("display_name", "")).strip_edges()
-	var _subtitle := "Journey's Dawn  •  " + active_class + " Leader" + ("  •  " + _dn if _dn != "" else "")
+	var _subtitle := active_class + " Leader" + ("  •  " + _dn if _dn != "" else "")
 	label(_subtitle, Vector2(16, 35), Vector2(360, 21), 13, top)
 	print("SHOW_HOME ── DISPLAYED : gold=%d  vials=%d  packs=%d" % [gold_balance, dust_balance, pack_inventory])
 	# Compact utility actions and separate resource counters.
-	var utility_specs := [["SUPPORT", 390, show_contact_support], ["ACCOUNT", 480, show_account_panel], ["UPDATES", 570, show_whats_new], ["SETTINGS", 1140, show_test_tools if AccessManager.role_at_least(AccessManager.ROLE_TESTER) else show_launch_screen]]
+	var utility_specs := [["SUPPORT", 390, show_contact_support], ["ACCOUNT", 480, show_account_panel], ["UPDATES", 570, show_whats_new], ["TEST TOOLS" if AccessManager.role_at_least(AccessManager.ROLE_TESTER) else "PROFILE", 1140, show_test_tools if AccessManager.role_at_least(AccessManager.ROLE_TESTER) else show_account_panel]]
 	for spec in utility_specs:
 		var utility := button(str(spec[0]), Vector2(float(spec[1]), 12), Vector2(84 if int(spec[1]) < 1000 else 96, 40), spec[2], top)
 		utility.add_theme_font_size_override("font_size", ui_font_size(12))
@@ -1854,7 +1914,7 @@ func show_home() -> void:
 	nav_style.set_border_width_all(1)
 	nav.add_theme_stylebox_override("panel", nav_style)
 	root_layer.add_child(nav)
-	var brand := centered_label("JOURNEY'S\nDAWN", Vector2(14, 14), Vector2(190, 68), 27, nav)
+	var brand := centered_label("JOURNEYS\nDAWN", Vector2(14, 8), Vector2(190, 72), 22, nav)
 	brand.add_theme_color_override("font_color", GOLD_COLOR)
 	centered_label("One day at a time.", Vector2(14, 84), Vector2(190, 28), 14, nav)
 	# Grouped, labeled navigation instead of one flat stack of 8 look-alike
@@ -1873,9 +1933,9 @@ func show_home() -> void:
 	var nav_group := func(title_value: String):
 		var t := label(title_value, Vector2(18, nav_state.y), Vector2(182, 16), 11, nav)
 		t.add_theme_color_override("font_color", Color(0.72, 0.66, 0.48))
-		nav_state.y += 18.0
+		nav_state.y += 16.0
 	var nav_button := func(text_value: String, callback: Callable, primary: bool):
-		var b := button(text_value, Vector2(14, nav_state.y), Vector2(190, 40), callback, nav)
+		var b := button(text_value, Vector2(14, nav_state.y), Vector2(190, 36), callback, nav)
 		b.add_theme_stylebox_override("normal", solid_style(Color(0.065, 0.09, 0.15), 7))
 		b.add_theme_stylebox_override("hover", solid_style(Color(0.14, 0.19, 0.28), 7))
 		b.add_theme_font_size_override("font_size", ui_font_size(16))
@@ -1884,7 +1944,10 @@ func show_home() -> void:
 			b.add_theme_stylebox_override("hover", solid_style(GOLD_COLOR.lightened(0.15), 9))
 			b.add_theme_color_override("font_color", Color(0.10, 0.07, 0.02))
 			b.add_theme_color_override("font_hover_color", Color(0.10, 0.07, 0.02))
-		nav_state.y += 42.0
+			b.add_theme_stylebox_override("pressed", solid_style(GOLD_COLOR.darkened(0.12), 9))
+			b.add_theme_color_override("font_pressed_color", Color(0.10, 0.07, 0.02))
+			b.add_theme_color_override("font_focus_color", Color(0.10, 0.07, 0.02))
+		nav_state.y += 38.0
 	nav_button.call("HOME", show_home, true)
 	nav_group.call("PLAY")
 	nav_button.call("BATTLE", start_battle, false)
@@ -1900,12 +1963,13 @@ func show_home() -> void:
 	nav_button.call("STORY MODE", show_story_chapters, false)
 	nav_button.call("ONLINE VS", show_online_vs_setup, false)
 	nav_group.call("PROGRESS")
+	nav_button.call("PROGRESSION", show_jd_progression, false)
 	nav_button.call("COLLECTION", show_collection, false)
 	nav_button.call("STORE", show_store, false)
 	nav_group.call("LEARN")
 	nav_button.call("RECOVERY ACADEMY", show_recovery_academy, false)
 	var reward := Panel.new()
-	reward.position = Vector2(14, nav_state.y + 6.0)
+	reward.position = Vector2(14, nav_state.y + 4.0)
 	reward.size = Vector2(190, 36)
 	reward.add_theme_stylebox_override("panel", style(Color(0.58, 0.40, 0.14), 8))
 	nav.add_child(reward)
@@ -2064,21 +2128,16 @@ func show_home() -> void:
 	right.add_child(challenge_panel)
 
 	label("WEEKLY RECOVERY CHALLENGE", Vector2(16, 8), Vector2(346, 24), 15, challenge_panel).add_theme_color_override("font_color", GOLD_COLOR)
-	var challenge_progress := clampi(int(recovery_challenge_progress.get(active_class, 0)), 0, 3)
-	var wins_remaining := 3 - challenge_progress
-	label("%d / 3" % challenge_progress, Vector2(16, 34), Vector2(150, 42), 32, challenge_panel).add_theme_color_override("font_color", Color.WHITE)
-	label("WINS COMPLETE", Vector2(160, 44), Vector2(202, 26), 13, challenge_panel).add_theme_color_override("font_color", Color(0.72, 0.81, 0.93))
-	for pip in range(3):
-		var segment := Panel.new()
-		segment.position = Vector2(16 + pip * 116, 82)
-		segment.size = Vector2(108, 20)
-		var segment_style := solid_style(GOLD_COLOR if pip < challenge_progress else Color(0.16, 0.23, 0.34), 5)
-		segment_style.border_color = Color(0.36, 0.46, 0.60)
-		segment_style.set_border_width_all(1)
-		segment.add_theme_stylebox_override("panel", segment_style)
-		challenge_panel.add_child(segment)
-	var challenge_caption := "Challenge complete" if wins_remaining == 0 else "%d more %s %s" % [wins_remaining, active_class, "win" if wins_remaining == 1 else "wins"]
-	label(challenge_caption, Vector2(16, 108), Vector2(346, 24), 14, challenge_panel).add_theme_color_override("font_color", Color(0.78, 0.85, 0.95))
+	_jd_refresh_weekly()
+	var challenge_points := int(jd_progress.get("challenge_points", 0))
+	var challenge_claims: Array = jd_progress.get("challenge_claims", [])
+	label("%d / 1000 POINTS" % challenge_points, Vector2(16, 34), Vector2(346, 32), 22, challenge_panel).add_theme_color_override("font_color", Color.WHITE)
+	_jd_progress_bar(challenge_panel, Vector2(16, 72), Vector2(346, 10), challenge_points, 1000, GOLD_COLOR)
+	var ready_count := 0
+	for i in range(4):
+		if challenge_points >= int(JDProgression.MILESTONES[i][0]) and not challenge_claims.has(i):
+			ready_count += 1
+	button("CLAIM %d REWARDS" % ready_count if ready_count > 0 else "VIEW MILESTONES", Vector2(16, 91), Vector2(346, 36), show_jd_weekly, challenge_panel)
 
 	# Thin separator
 	var sep := ColorRect.new(); sep.position = Vector2(16, 150); sep.size = Vector2(370, 1); sep.color = Color(class_color(active_class), 0.25); right.add_child(sep)
@@ -2517,78 +2576,249 @@ func show_whats_new_popup(version: String, build_name: String, sections: Array, 
 	var close_btn := button("GOT IT  ✓", Vector2((DW - 200) / 2.0, DH - 58), Vector2(200, 46), _dismiss, dialog)
 	close_btn.add_theme_font_size_override("font_size", ui_font_size(16))
 
+func _vs_panel(parent: Control, pos: Vector2, dimensions: Vector2, accent: Color) -> Panel:
+	var p := Panel.new()
+	var skin := style(accent, 16)
+	skin.bg_color = Color(0.035, 0.052, 0.09, 0.97)
+	p.add_theme_stylebox_override("panel", skin)
+	p.position = pos
+	p.size = dimensions
+	parent.add_child(p)
+	return p
+
+func _vs_text(parent: Control, value: String, pos: Vector2, dimensions: Vector2, font: int, centered := false) -> Label:
+	var l := label(value, pos, dimensions, font, parent)
+	l.mouse_filter = Control.MOUSE_FILTER_IGNORE
+	if centered: l.horizontal_alignment = HORIZONTAL_ALIGNMENT_CENTER
+	l.vertical_alignment = VERTICAL_ALIGNMENT_CENTER
+	return l
+
+func _vs_button(parent: Control, value: String, pos: Vector2, dimensions: Vector2, action: Callable, primary := false) -> Button:
+	var b := button(value, pos, dimensions, action, parent)
+	b.add_theme_stylebox_override("normal", solid_style(GOLD_COLOR, 10) if primary else style(Color(0.37,0.46,0.62),10))
+	b.add_theme_stylebox_override("hover", solid_style(GOLD_COLOR.lightened(0.12),10))
+	if primary:
+		b.add_theme_color_override("font_color", Color(0.04,0.05,0.08))
+	b.add_theme_color_override("font_hover_color", Color(0.04,0.05,0.08))
+	b.add_theme_stylebox_override("disabled", style(Color(0.23,0.28,0.34),10))
+	b.add_theme_color_override("font_disabled_color", Color(0.57,0.61,0.67))
+	return b
+
+func _vs_valid_deck(cls: String, ids: Array) -> bool:
+	if ids.size() != 40: return false
+	var counts := {}
+	for raw in ids:
+		var id := str(raw).to_upper()
+		var cd := card_by_id(id)
+		if cd.is_empty(): return false
+		if str(cd.get("class","")) not in [cls,"Neutral","Universal"]: return false
+		counts[id] = int(counts.get(id,0)) + 1
+		if int(counts[id]) > int(COPY_LIMITS.get(str(cd.get("rarity","Bronze")),3)): return false
+	return true
+
 func show_online_vs_setup() -> void:
-	clear_screen(); add_background(0.68); header("VS FRIEND — ONLINE", "Private room codes for two separate phones")
+	NetworkManager.abandon_room()
+	_vs_lobby_active = true
+	_online_pending = false
+	_online_waiting = false
 	online_hosting = false
-	online_selected_class = selected_class if selected_class != "" else "Hope"
-	var panel := Panel.new(); panel.position=Vector2(150,115); panel.size=Vector2(980,535); panel.add_theme_stylebox_override("panel",style(Color(0.36,0.66,0.95),20)); root_layer.add_child(panel)
-	var server_title := label("ONLINE BACKEND",Vector2(55,36),Vector2(250,34),20,panel); server_title.add_theme_color_override("font_color",GOLD_COLOR)
-	var backend := label("SUPABASE ONLINE SERVICE",Vector2(55,76),Vector2(870,48),22,panel); backend.horizontal_alignment=HORIZONTAL_ALIGNMENT_CENTER; backend.add_theme_color_override("font_color",Color(0.45,0.95,0.72))
-	label("CLASS",Vector2(55,145),Vector2(160,34),20,panel).add_theme_color_override("font_color",GOLD_COLOR)
+	_vs_join_code = ""
+	clear_screen()
+	add_background(0.82)
+	_vs_text(root_layer,"ONLINE VERSUS",Vector2(24,15),Vector2(850,50),34)
+	_vs_text(root_layer,"Private matches • Two devices",Vector2(26,63),Vector2(900,26),17)
+	_vs_button(root_layer,"HOME",Vector2(1090,24),Vector2(166,50),_vs_leave_home)
+	var left := _vs_panel(root_layer,Vector2(24,106),Vector2(608,590),Color(0.29,0.42,0.61))
+	var right := _vs_panel(root_layer,Vector2(648,106),Vector2(608,590),GOLD_COLOR)
+	_vs_text(left,"YOUR LEADER & DECK",Vector2(18,10),Vector2(572,36),23)
+	_vs_class_buttons.clear()
 	var group := ButtonGroup.new()
+	online_selected_class = selected_class if selected_class in CLASSES else "Hope"
 	for i in range(CLASSES.size()):
 		var c: String = CLASSES[i]
-		var b := Button.new(); b.toggle_mode=true; b.button_group=group; b.position=Vector2(55+i*218,190); b.size=Vector2(195,70); b.text=c.to_upper(); b.add_theme_font_size_override("font_size",ui_font_size(17)); b.add_theme_stylebox_override("normal",style(class_color(c),12)); b.add_theme_stylebox_override("pressed",style(GOLD_COLOR,12)); panel.add_child(b)
-		b.pressed.connect(func(): online_selected_class=c)
-		if c==online_selected_class: b.button_pressed=true
-	label("DECK",Vector2(55,270),Vector2(160,30),18,panel).add_theme_color_override("font_color",GOLD_COLOR)
-	var deck_group := ButtonGroup.new()
-	var deck_modes := [{"id":"custom","label":"MY DECK"}]
-	if AccessManager.role_at_least(AccessManager.ROLE_OWNER):
-		deck_modes.append({"id":"meta","label":"DEV META"})
-		deck_modes.append({"id":"final_boss","label":"FINAL BOSS"})
-	for i in range(deck_modes.size()):
-		var mode_data: Dictionary = deck_modes[i]
-		var db := Button.new(); db.toggle_mode=true; db.button_group=deck_group; db.position=Vector2(210+i*225,260); db.size=Vector2(205,48); db.text=str(mode_data["label"]); db.add_theme_font_size_override("font_size",ui_font_size(15)); db.add_theme_stylebox_override("normal",style(Color(0.28,0.40,0.62),10)); db.add_theme_stylebox_override("pressed",style(GOLD_COLOR,10)); panel.add_child(db)
-		var mode_id := str(mode_data["id"])
-		db.pressed.connect(func(): online_selected_deck_mode=mode_id)
-		if mode_id==online_selected_deck_mode: db.button_pressed=true
-	button("HOST MATCH",Vector2(55,340),Vector2(255,62),_online_host_pressed,panel)
-	online_room_input = LineEdit.new(); online_room_input.position=Vector2(350,340); online_room_input.size=Vector2(250,62); online_room_input.placeholder_text="6-DIGIT CODE"; online_room_input.max_length=6; online_room_input.add_theme_font_size_override("font_size",ui_font_size(22)); online_room_input.alignment=HORIZONTAL_ALIGNMENT_CENTER; panel.add_child(online_room_input)
-	button("JOIN MATCH",Vector2(630,340),Vector2(255,62),_online_join_pressed,panel)
-	online_status = label("Choose a class and deck, then host or join.",Vector2(55,430),Vector2(870,55),18,panel); online_status.horizontal_alignment=HORIZONTAL_ALIGNMENT_CENTER
-	button("HOME",Vector2(40,645),Vector2(160,48),show_home)
+		var b := _vs_button(left,c,Vector2(18+i*145,57),Vector2(137,48),_vs_choose_class.bind(c))
+		b.toggle_mode = true
+		b.button_group = group
+		b.add_theme_stylebox_override("normal",style(class_color(c),10))
+		b.add_theme_stylebox_override("pressed",solid_style(GOLD_COLOR,10))
+		b.add_theme_color_override("font_pressed_color",Color(0.04,0.05,0.08))
+		b.button_pressed = c == online_selected_class
+		_vs_class_buttons.append(b)
+	_vs_portrait = TextureRect.new()
+	_vs_portrait.position = Vector2(18,123)
+	_vs_portrait.size = Vector2(250,350)
+	_vs_portrait.expand_mode = TextureRect.EXPAND_IGNORE_SIZE
+	_vs_portrait.stretch_mode = TextureRect.STRETCH_KEEP_ASPECT_COVERED
+	_vs_portrait.clip_contents = true
+	_vs_portrait.mouse_filter = Control.MOUSE_FILTER_IGNORE
+	left.add_child(_vs_portrait)
+	_vs_leader_name = _vs_text(left,"",Vector2(280,122),Vector2(308,54),27)
+	_vs_leader_desc = _vs_text(left,"",Vector2(280,181),Vector2(306,78),18)
+	_vs_text(left,"SELECT DECK",Vector2(280,271),Vector2(306,30),17)
+	_vs_deck_picker = OptionButton.new()
+	_vs_deck_picker.position = Vector2(280,306)
+	_vs_deck_picker.size = Vector2(308,54)
+	_vs_deck_picker.fit_to_longest_item = false
+	_vs_deck_picker.text_overrun_behavior = TextServer.OVERRUN_TRIM_ELLIPSIS
+	_vs_deck_picker.add_theme_font_size_override("font_size",ui_font_size(18))
+	_vs_deck_picker.add_theme_stylebox_override("normal",style(Color(0.45,0.55,0.70),10))
+	_vs_deck_picker.get_popup().add_theme_font_size_override("font_size",ui_font_size(17))
+	left.add_child(_vs_deck_picker)
+	_vs_deck_picker.item_selected.connect(_vs_deck_chosen)
+	_vs_deck_detail = _vs_text(left,"",Vector2(280,371),Vector2(308,100),17)
+	_vs_text(left,"Your selection locks when you create or join a room.",Vector2(18,485),Vector2(572,83),18)
+	_vs_choose_class(online_selected_class)
+	_vs_text(right,"PRIVATE ROOM",Vector2(20,10),Vector2(568,36),23)
+	_vs_text(right,"Create a match and share the room code.",Vector2(20,52),Vector2(568,36),18)
+	_online_host_button = _vs_button(right,"CREATE ROOM",Vector2(20,98),Vector2(568,56),_online_host_pressed,true)
+	_vs_text(right,"Or join a friend's room",Vector2(20,169),Vector2(568,32),18)
+	online_room_input = LineEdit.new()
+	online_room_input.placeholder_text = "6-digit code"
+	online_room_input.max_length = 6
+	online_room_input.alignment = HORIZONTAL_ALIGNMENT_CENTER
+	online_room_input.add_theme_font_size_override("font_size",ui_font_size(23))
+	online_room_input.position = Vector2(20,210)
+	online_room_input.size = Vector2(270,56)
+	right.add_child(online_room_input)
+	online_room_input.text_submitted.connect(func(_value: String): _online_join_pressed())
+	_online_join_button = _vs_button(right,"JOIN ROOM",Vector2(302,210),Vector2(286,56),_online_join_pressed)
+	var status_panel := _vs_panel(right,Vector2(20,285),Vector2(568,202),Color(0.30,0.43,0.60))
+	_vs_room_label = _vs_text(status_panel,"NO ACTIVE ROOM",Vector2(14,8),Vector2(540,44),24)
+	_vs_copy_button = _vs_button(status_panel,"COPY CODE",Vector2(370,10),Vector2(184,43),_vs_copy_code)
+	_vs_copy_button.hide()
+	_vs_counts = _vs_text(status_panel,"Players — / 2     Ready — / 2",Vector2(14,59),Vector2(540,32),18)
+	online_status = _vs_text(status_panel,"Choose your deck to get started.",Vector2(14,101),Vector2(540,88),18)
+	_vs_cancel_button = _vs_button(right,"CANCEL / LEAVE ROOM",Vector2(20,501),Vector2(568,57),_vs_cancel_lobby)
+	_online_set_pending(false)
+
+func _vs_choose_class(cls: String) -> void:
+	if _online_pending or _online_waiting: return
+	online_selected_class = cls
+	_vs_portrait.texture = class_leader_texture(cls)
+	_vs_leader_name.text = _leader_first_name(cls) + " • " + cls
+	_vs_leader_desc.text = class_description(cls)
+	_vs_deck_picker.clear()
+	_vs_deck_picker.add_item("Starter deck")
+	_vs_deck_picker.set_item_metadata(0,{"mode":"prebuilt","ids":[]})
+	var valid := 0
+	for slot in deck_slots:
+		if not slot is Dictionary or str(slot.get("class","")) != cls: continue
+		var ids: Array = slot.get("cards",[]) if slot.get("cards",[]) is Array else []
+		if not _vs_valid_deck(cls,ids): continue
+		_vs_deck_picker.add_item(str(slot.get("name","Custom deck")).left(35))
+		_vs_deck_picker.set_item_metadata(_vs_deck_picker.item_count-1,{"mode":"custom","ids":ids.duplicate()})
+		valid += 1
+	var legacy: Array = saved_decks.get(cls,[]) if saved_decks.get(cls,[]) is Array else []
+	if valid == 0 and _vs_valid_deck(cls,legacy):
+		_vs_deck_picker.add_item("My saved deck")
+		_vs_deck_picker.set_item_metadata(_vs_deck_picker.item_count-1,{"mode":"custom","ids":legacy.duplicate()})
+		valid += 1
+	# Online matches intentionally use standard decks only. Developer recipes
+	# remain available in offline practice / test modes.
+	_vs_deck_picker.select(1 if valid > 0 else 0)
+	_vs_deck_chosen(_vs_deck_picker.selected)
+
+func _vs_deck_chosen(index: int) -> void:
+	if _online_pending or _online_waiting: return
+	var choice: Dictionary = _vs_deck_picker.get_item_metadata(index)
+	online_selected_deck_mode = str(choice.get("mode","prebuilt"))
+	_vs_selected_ids = Array(choice.get("ids",[])).duplicate()
+	_vs_deck_detail.text = "40 cards • Ready to play\n" + ("Your exact saved deck." if online_selected_deck_mode == "custom" else "Balanced starter deck. No custom deck required.")
+
+func _vs_leave_home() -> void:
+	_vs_lobby_active = false
+	_online_waiting = false
+	_online_set_pending(false)
+	NetworkManager.abandon_room()
+	show_home()
+
+func _vs_cancel_lobby() -> void:
+	show_online_vs_setup()
+	safe_set_text(online_status,"Left the room on this device. Create or join a fresh room.")
+
+func _vs_copy_code() -> void:
+	if not NetworkManager.room_code.is_empty():
+		DisplayServer.clipboard_set(NetworkManager.room_code)
+		safe_set_text(online_status,"Room code copied. Share it with your opponent.")
 
 func _connect_online_service() -> void:
-	safe_set_text(online_status,"Signing in to Supabase...")
+	safe_set_text(online_status,"Connecting to online service…")
 	NetworkManager.connect_service()
 
+func _online_set_pending(value: bool) -> void:
+	_online_pending = value
+	var locked := value or _online_waiting or _vs_launching
+	for b in _vs_class_buttons:
+		if is_instance_valid(b): b.disabled = locked
+	if is_instance_valid(_vs_deck_picker): _vs_deck_picker.disabled = locked
+	if is_instance_valid(online_room_input): online_room_input.editable = not locked
+	if is_instance_valid(_online_host_button): _online_host_button.disabled = locked
+	if is_instance_valid(_online_join_button): _online_join_button.disabled = locked
+	if is_instance_valid(_vs_cancel_button): _vs_cancel_button.disabled = not locked
+
 func _online_host_pressed() -> void:
+	if not _vs_lobby_active or _online_pending or _online_waiting: return
 	online_hosting = true
-	if not NetworkManager.connected:
-		_connect_online_service()
-	else:
-		NetworkManager.create_room(online_selected_class, online_selected_deck_mode)
+	_online_set_pending(true)
+	safe_set_text(online_status,"Creating your private room…")
+	if not NetworkManager.connected: _connect_online_service()
+	else: _on_online_connected()
+
+func _vs_valid_code(code: String) -> bool:
+	if code.length() != 6: return false
+	for digit in code:
+		if not digit in "0123456789": return false
+	return true
 
 func _online_join_pressed() -> void:
-	online_hosting = false
-	if online_room_input == null or online_room_input.text.strip_edges().length() != 6:
-		safe_set_text(online_status,"Enter the six-digit room code.")
+	if not _vs_lobby_active or _online_pending or _online_waiting: return
+	if not is_instance_valid(online_room_input): return
+	_vs_join_code = online_room_input.text.strip_edges()
+	if not _vs_valid_code(_vs_join_code):
+		safe_set_text(online_status,"Enter the six-digit room code using digits only.")
 		return
-	if not NetworkManager.connected:
-		_connect_online_service()
-	else:
-		NetworkManager.join_room(online_room_input.text,online_selected_class, online_selected_deck_mode)
+	online_hosting = false
+	_online_set_pending(true)
+	safe_set_text(online_status,"Joining your opponent…")
+	if not NetworkManager.connected: _connect_online_service()
+	else: _on_online_connected()
 
 func _on_online_connected() -> void:
+	if not _vs_lobby_active or not _online_pending: return
 	if online_hosting:
-		NetworkManager.create_room(online_selected_class, online_selected_deck_mode)
-	elif online_room_input != null:
-		NetworkManager.join_room(online_room_input.text,online_selected_class, online_selected_deck_mode)
+		NetworkManager.create_room(online_selected_class,online_selected_deck_mode,_vs_selected_ids)
+	else:
+		NetworkManager.join_room(_vs_join_code,online_selected_class,online_selected_deck_mode,_vs_selected_ids)
+
+func _vs_enter_waiting(code: String) -> void:
+	_online_waiting = true
+	_online_set_pending(false)
+	_vs_room_label.text = "ROOM " + code
+	_vs_copy_button.show()
+	_vs_room_label.size.x = 345
+	_vs_counts.text = "Waiting for room status…"
+	safe_set_text(online_status,"Share the code. Waiting for opponent…" if online_hosting else "Joined. Waiting for both players to be ready…")
+	NetworkManager.set_ready(online_selected_class,online_selected_deck_mode)
 
 func _on_online_room_created(code: String) -> void:
-	if online_room_input != null: online_room_input.text=code
-	safe_set_text(online_status,"ROOM %s — share this code. Waiting for your brother..." % code)
-	NetworkManager.set_ready(online_selected_class, online_selected_deck_mode)
+	if not _vs_lobby_active or not _online_pending: return
+	_vs_enter_waiting(code)
 
 func _on_online_room_joined(code: String) -> void:
-	safe_set_text(online_status,"Joined room %s. Waiting for host..." % code)
-	NetworkManager.set_ready(online_selected_class, online_selected_deck_mode)
+	if not _vs_lobby_active or not _online_pending: return
+	_vs_enter_waiting(code)
 
 func _on_online_lobby_updated(payload: Dictionary) -> void:
-	safe_set_text(online_status,"Room %s • Players %d/2 • Ready %d/2" % [str(payload.get("room","")),int(payload.get("players",0)),int(payload.get("ready",0))])
+	if not _vs_lobby_active or not _online_waiting or _vs_launching: return
+	if str(payload.get("room","")) != NetworkManager.room_code: return
+	var players := int(payload.get("players",0))
+	var ready := int(payload.get("ready",0))
+	_vs_counts.text = "Players %d / 2     Ready %d / 2" % [players,ready]
+	safe_set_text(online_status,"Starting match…" if ready == 2 else ("Waiting for opponent to join…" if players < 2 else "Waiting for both players to be ready…"))
 
 func _on_online_match_started(payload: Dictionary) -> void:
+	if not _vs_lobby_active or not _online_waiting or _vs_launching: return
+	if str(payload.get("room","")) != NetworkManager.room_code: return
 	var cfg := ConfigFile.new()
 	cfg.set_value("battle","mode","online")
 	cfg.set_value("battle","role",str(payload.get("role","join")))
@@ -2598,11 +2828,20 @@ func _on_online_match_started(payload: Dictionary) -> void:
 	cfg.set_value("battle","seed",int(payload.get("seed",1)))
 	cfg.set_value("battle","your_deck_mode",str(payload.get("your_deck_mode",online_selected_deck_mode)))
 	cfg.set_value("battle","opponent_deck_mode",str(payload.get("opponent_deck_mode","custom")))
-	cfg.save(NetworkManager.scoped_state_path("battle_setup"))
-	await _show_battle_intro(str(payload.get("your_class", online_selected_class)), str(payload.get("opponent_class", "Courage")))
+	cfg.set_value("battle","player_card_ids",payload.get("your_card_ids",[]))
+	cfg.set_value("battle","enemy_card_ids",payload.get("opponent_card_ids",[]))
+	if cfg.save(NetworkManager.scoped_state_path("battle_setup")) != OK:
+		_on_online_error("Unable to save the match setup. Please try again.")
+		return
+	NetworkManager.begin_battle_handoff()
+	await _show_battle_intro(str(payload.get("your_class",online_selected_class)),str(payload.get("opponent_class","Courage")))
 
 func _on_online_error(message: String) -> void:
-	safe_set_text(online_status,message)
+	if not _vs_lobby_active or not is_instance_valid(online_status) or _vs_launching: return
+	if not _online_pending and not _online_waiting: return
+	show_online_vs_setup()
+	safe_set_text(online_status,"Could not enter the match. " + message.left(170))
+
 
 func show_brother_battle_setup() -> void:
 	clear_screen(); add_background(0.68); header("VS BROTHER", "Choose both classes, then pass the device between turns")
@@ -2628,7 +2867,12 @@ func build_hotseat_class_column(origin: Vector2, player_one: bool) -> void:
 			b.button_pressed=true
 
 func start_brother_battle() -> void:
-	get_tree().change_scene_to_file("res://battle.tscn")
+	if _vs_launching: return
+	var cfg := ConfigFile.new()
+	if cfg.load(NetworkManager.scoped_state_path("battle_setup")) != OK:
+		_vs_launch_error("Could not load both players' class selections.")
+		return
+	await _show_battle_intro(str(cfg.get_value("battle","p1_class","Hope")),str(cfg.get_value("battle","p2_class","Courage")))
 
 
 func auto_claim_daily_reward_after_login() -> void:
@@ -2750,16 +2994,16 @@ func show_first_day_intro() -> void:
 
 	var resource_names := {"Courage":"RESOLVE", "Hope":"HOPE", "Serenity":"PEACE", "Purpose":"PROGRESS"}
 	var resource_text := {
-		"Courage":"Build Resolve by fighting, surviving combat, and defeating enemy followers.",
-		"Hope":"Build Hope through healing, recovery, and returning followers from the Relapse Zone.",
+		"Courage":"Build Resolve by fighting, surviving combat, and defeating followers.",
+		"Hope":"Build Hope by healing and recovering followers.",
 		"Serenity":"Build Peace through patience, healing, and Recovery Skills.",
-		"Purpose":"Build Progress through discipline and spending your Play Points efficiently."
+		"Purpose":"Build Progress by spending Play Points efficiently."
 	}
 	var battle_lessons := {
-		"Courage":"TRAINING FOCUS: Trade followers, build Resolve, then spend it to seize the board.",
-		"Hope":"TRAINING FOCUS: Heal, recover a follower, and outlast the opposing deck.",
-		"Serenity":"TRAINING FOCUS: Play a Recovery Skill, build Peace, and grow your board through healing.",
-		"Purpose":"TRAINING FOCUS: Spend all Play Points, build Progress, and reach Walking Free."
+		"Courage":"Practice: trade followers and spend Resolve.",
+		"Hope":"Practice: heal and recover a follower.",
+		"Serenity":"Practice: play a Recovery Skill and heal.",
+		"Purpose":"Practice: spend all PP and reach Walking Free."
 	}
 
 	for i in range(CLASSES.size()):
@@ -2783,9 +3027,9 @@ func show_first_day_intro() -> void:
 		class_title.add_theme_color_override("font_color", class_color(c).lightened(0.25))
 		var resource_title := centered_label(str(resource_names[c]), Vector2(25, 242), Vector2(236, 34), 18, panel)
 		resource_title.add_theme_color_override("font_color", GOLD_COLOR)
-		var resource_body := centered_label(str(resource_text[c]), Vector2(24, 280), Vector2(238, 78), 15, panel)
+		var resource_body := centered_label(str(resource_text[c]), Vector2(24, 280), Vector2(238, 76), 14, panel)
 		resource_body.autowrap_mode = TextServer.AUTOWRAP_WORD_SMART
-		var focus := centered_label(str(battle_lessons[c]), Vector2(22, 356), Vector2(242, 62), 13, panel)
+		var focus := centered_label(str(battle_lessons[c]), Vector2(22, 358), Vector2(242, 58), 13, panel)
 		focus.autowrap_mode = TextServer.AUTOWRAP_WORD_SMART
 		focus.add_theme_color_override("font_color", Color(0.80,0.88,1.0))
 		var cfg := ConfigFile.new(); cfg.load(SAVE_PATH)
@@ -2806,121 +3050,159 @@ func begin_class_training(class_name_value: String) -> void:
 	cfg.set_value("battle", "your_deck_mode", "prebuilt")
 	cfg.set_value("battle", "opponent_deck_mode", "prebuilt")
 	cfg.set_value("training", "class", class_name_value)
-	cfg.save(NetworkManager.scoped_state_path("battle_setup"))
+	if cfg.save(NetworkManager.scoped_state_path("battle_setup")) != OK:
+		_vs_launch_error("Could not save class training setup.")
+		return
 	await _show_battle_intro(class_name_value, str(opponent_map.get(class_name_value, "Courage")))
 
 func begin_academy() -> void:
-	academy_step = 0
-	academy_action_stage = 0
-	show_academy_lesson()
+	show_recovery_academy()
 
 func replay_how_to_play() -> void:
 	show_recovery_academy()
 
 func show_recovery_academy() -> void:
-	_academy_replay_step = -1   # safety: clear any leftover replay state on every entry
-	clear_screen(); add_background(0.98)
-	header("RECOVERY ACADEMY", "Eleven lessons — from your first card to your full strategy")
-	if academy_complete:
-		currency_bar()
-
-	const LESSON_TITLES := ["THE BATTLEFIELD", "PLAY A FOLLOWER", "COMBAT", "END YOUR TURN",
-		"SPELLS & AMULETS", "CARD EFFECTS & KEYWORDS", "RECOVERY & REVIVE",
-		"PROVING YOURSELF", "LEADER SIGNATURE CARDS", "SPONSOR & SPONSEE", "BUILDING YOUR DECK"]
-	const LESSON_SUBS := [
-		"Learn the zones — leader, hand, battlefield, and play points.",
-		"Spend Play Points to put a follower on the field.",
-		"Select a follower and strike an enemy target.",
-		"End your turn and see what changes for both players.",
-		"Cast a spell for an instant effect; place an amulet for ongoing value.",
-		"Discover what keywords like Charge, Guard, and Rush actually do.",
-		"Use the Relapse Zone, recover a card, and see Revive in action.",
-		"Spend Second Chance wisely — and use Momentum when it counts.",
-		"Every leader has one card that defines their whole game plan.",
-		"Play Sponsor, pick a Sponsee, and trigger the protective bond.",
-		"Build a legal 40-card deck before you head to the real game.",
-	]
-	const MENTOR_CLASSES := ["Hope", "Courage", "Courage", "Courage", "Serenity",
-		"Purpose", "Hope", "Purpose", "Purpose", "Purpose", "Purpose"]
-	const MENTOR_NAMES := ["Dawn", "Marcus", "Marcus", "Marcus", "Priya",
-		"Theo", "Dawn", "Theo", "Dean Alvarez", "Theo", "Dean Alvarez"]
-
-	var completed := 11 if academy_complete else clampi(academy_step, 0, 11)
-	var featured := mini(completed, 10)
-	label("YOUR LEARNING PATH   •   %d / 11 COMPLETE" % completed, Vector2(44, 119), Vector2(760, 32), 18).add_theme_color_override("font_color", GOLD_COLOR)
-	var hero := Panel.new()
-	hero.position = Vector2(36, 174)
-	hero.size = Vector2(340, 506)
-	var hero_style := StyleBoxFlat.new()
-	hero_style.bg_color = Color(0.045, 0.075, 0.13)
-	hero_style.border_color = GOLD_COLOR
-	hero_style.set_border_width_all(2)
-	hero_style.set_corner_radius_all(14)
-	hero.add_theme_stylebox_override("panel", hero_style)
-	root_layer.add_child(hero)
-	label("ACADEMY COMPLETE" if academy_complete else "YOUR NEXT LESSON", Vector2(20, 16), Vector2(300, 30), 19, hero).add_theme_color_override("font_color", GOLD_COLOR)
+	if _academy_replay_step >= 0:
+		academy_step = _academy_replay_step
+	_academy_replay_step = -1
+	academy_transition_in_progress = false
+	if academy_step >= ACADEMY_LESSON_COUNT and not academy_complete:
+		show_academy_graduation()
+		return
+	clear_screen()
+	add_background(0.82)
+	header("RECOVERY ACADEMY", "Learn by doing • guided battles and strategy exercises")
+	var completed := ACADEMY_LESSON_COUNT if academy_complete else clampi(academy_step, 0, ACADEMY_LESSON_COUNT)
+	var featured := mini(completed, ACADEMY_LESSON_COUNT - 1)
+	var hero := _academy_panel(root_layer, Vector2(22, 104), Vector2(330, 594), GOLD_COLOR)
+	_academy_line(hero, "TRAINING COMPLETE" if academy_complete else "UP NEXT", Vector2(16, 12), Vector2(298, 31), 18, GOLD_COLOR)
 	var portrait := TextureRect.new()
-	portrait.texture = class_leader_texture(MENTOR_CLASSES[featured])
+	portrait.texture = class_leader_texture(str(ACADEMY_PATHS[featured]))
 	portrait.expand_mode = TextureRect.EXPAND_IGNORE_SIZE
 	portrait.stretch_mode = TextureRect.STRETCH_KEEP_ASPECT_CENTERED
+	portrait.position = Vector2(18, 51)
+	portrait.size = Vector2(294, 224)
 	portrait.mouse_filter = Control.MOUSE_FILTER_IGNORE
 	hero.add_child(portrait)
-	portrait.position = Vector2(20, 48)
-	portrait.size = Vector2(300, 186)
-	label("MENTOR  •  " + MENTOR_NAMES[featured], Vector2(20, 242), Vector2(300, 24), 15, hero).add_theme_color_override("font_color", GOLD_COLOR)
-	var hero_title := label(LESSON_TITLES[featured], Vector2(20, 276), Vector2(300, 52), 22, hero)
-	hero_title.autowrap_mode = TextServer.AUTOWRAP_WORD_SMART
-	var hero_sub := label(LESSON_SUBS[featured], Vector2(20, 334), Vector2(300, 66), 16, hero)
-	hero_sub.autowrap_mode = TextServer.AUTOWRAP_WORD_SMART
+	_academy_line(hero, ACADEMY_TITLES[featured], Vector2(16, 285), Vector2(298, 58), 23, Color.WHITE, true)
+	_academy_line(hero, ACADEMY_SUMMARIES[featured], Vector2(16, 351), Vector2(298, 99), 16, Color(0.82, 0.87, 0.95), true)
+	_academy_line(hero, "%d / %d lessons complete" % [completed, ACADEMY_LESSON_COUNT], Vector2(16, 458), Vector2(298, 27), 15, GOLD_COLOR)
 	var progress := ProgressBar.new()
-	progress.max_value = 11
+	progress.max_value = ACADEMY_LESSON_COUNT
 	progress.value = completed
 	progress.show_percentage = false
+	progress.position = Vector2(16, 493)
+	progress.size = Vector2(298, 12)
 	hero.add_child(progress)
-	progress.position = Vector2(20, 420)
-	progress.size = Vector2(300, 12)
-	button("REPLAY FINAL LESSON" if academy_complete else "CONTINUE TRAINING", Vector2(20, 442), Vector2(300, 48), func():
-		_academy_replay_step = featured if academy_complete else -1
-		academy_step = featured
-		academy_action_stage = 0
-		show_academy_lesson()
-	, hero)
+	if academy_complete:
+		_academy_button(hero, "PREPARE FOR PRACTICE", Vector2(16, 517), Vector2(298, 35), func():
+			battle_select_mode = "prebuilt"
+			last_battle_deck_idx = -1
+			battle_select_class = selected_class if selected_class in CLASSES else "Hope"
+			show_match_deck_selection()
+		, true)
+		_academy_button(hero, "REPLAY FINAL LESSON", Vector2(16, 555), Vector2(298, 35), func(): _academy_open_step(featured))
+	else:
+		_academy_button(hero, "START LESSON", Vector2(16, 526), Vector2(298, 52), func(): _academy_open_step(featured), true)
 
-	const STAGES := ["01  •  FOUNDATIONS", "02  •  TACTICS & RECOVERY", "03  •  MASTERY"]
-	for stage in range(3):
-		var sy := 174.0 + stage * 170.0
-		label(STAGES[stage], Vector2(400, sy), Vector2(820, 25), 18).add_theme_color_override("font_color", GOLD_COLOR)
-		var count := 3 if stage == 2 else 4
-		var pw := 201.0
-		for j in range(count):
-			var i := stage * 4 + j
-			var done := academy_step > i or academy_complete
-			var available := academy_step >= i or academy_complete
-			var panel := Panel.new()
-			panel.position = Vector2(400 + j * (pw + 12), sy + 30)
-			panel.size = Vector2(pw, 132)
-			var sb := StyleBoxFlat.new()
-			sb.bg_color = Color(0.055, 0.085, 0.15)
-			sb.border_color = GOLD_COLOR if i == completed else Color(0.25, 0.34, 0.46)
-			sb.set_border_width_all(1)
-			sb.border_width_left = 4
-			if i == completed:
-				sb.set_border_width_all(2)
-			sb.set_corner_radius_all(10)
-			panel.add_theme_stylebox_override("panel", sb)
-			root_layer.add_child(panel)
-			label("%02d  •  %s" % [i + 1, "COMPLETE" if done else ("NEXT" if available else "LOCKED")], Vector2(10, 8), Vector2(pw - 20, 20), 12, panel).add_theme_color_override("font_color", GOLD_COLOR if available else Color(0.65, 0.68, 0.74))
-			var title_lbl := label(LESSON_TITLES[i], Vector2(12, 30), Vector2(pw - 24, 44), 16, panel)
-			title_lbl.autowrap_mode = TextServer.AUTOWRAP_WORD_SMART
-			label(MENTOR_NAMES[i], Vector2(12, 73), Vector2(pw - 24, 18), 13, panel)
-			var btn := button("REPLAY" if done else ("START" if available else "LOCKED"), Vector2(12, 94), Vector2(pw - 24, 32), func():
-				_academy_replay_step = i if done else -1
-				academy_step = i
-				academy_action_stage = 0
-				show_academy_lesson()
-			, panel)
-			btn.disabled = not available
+	var board := _academy_panel(root_layer, Vector2(364, 104), Vector2(894, 594), Color(0.30, 0.38, 0.50))
+	for section in range(3):
+		var y := 12 + section * 194
+		var title: String = ["FOUNDATIONS", "BATTLE TACTICS", "STRATEGY & DECKS"][section]
+		_academy_line(board, title, Vector2(14, y), Vector2(866, 28), 17, GOLD_COLOR)
+		var count := 3 if section == 2 else 4
+		for col in range(count):
+			var i := section * 4 + col
+			var done := academy_complete or i < completed
+			var available := done or i == completed
+			var card := _academy_panel(board, Vector2(14 + col * 218, y + 34), Vector2(208, 146), GOLD_COLOR if i == completed else Color(0.27, 0.34, 0.45))
+			_academy_line(card, "%02d / %s" % [i + 1, "✓ DONE" if done else ("NEXT" if available else "LOCKED")], Vector2(10, 8), Vector2(188, 25), 12, GOLD_COLOR if available else Color(0.63, 0.68, 0.76))
+			_academy_line(card, ACADEMY_TITLES[i], Vector2(10, 34), Vector2(188, 58), 16, Color.WHITE, true)
+			var open := _academy_button(card, "REPLAY" if done else ("START" if available else "LOCKED"), Vector2(10, 99), Vector2(188, 37), func(): _academy_open_step(i), available and not done)
+			open.disabled = not available
 
+const ACADEMY_TITLES := ["Battlefield", "Play a follower", "Combat & Protector", "The turn cycle", "Spells & amulets", "Rush & Evolution", "Relapse & Recovery", "Second Chance & Momentum", "Leader strategies", "Sponsor & Sponsee", "Build a legal deck"]
+const ACADEMY_SUMMARIES := [
+	"Identify the real battle zones and understand how to win.",
+	"Spend PP, summon a follower and see when it can act.",
+	"Clear a Protector, then use a second ready follower to damage the leader.",
+	"End a turn, refill Play Points, draw a card and ready your followers.",
+	"Cast a real spell and watch a persistent amulet trigger.",
+	"Attack using Rush and perform a real paid Evolution from Turn 4.",
+	"Watch a follower fall, then recover it from the Relapse Zone.",
+	"Replace expensive opening cards and spend Momentum for an early play.",
+	"Choose the right strategic plan for each of the four classes.",
+	"Practice the Sponsor path picker and summon a Sponsee in the Academy sandbox.",
+	"Fix an illegal example deck: count, class, copy limits and curve."
+]
+const ACADEMY_PATHS := ["Hope","Hope","Courage","Hope","Serenity","Courage","Hope","Hope","Purpose","Hope","Purpose"]
+
+func _academy_open_step(index: int) -> void:
+	if academy_transition_in_progress or index < 0 or index >= ACADEMY_LESSON_COUNT:
+		return
+	if index > academy_step and not academy_complete:
+		return
+	_academy_replay_step = academy_step if academy_complete or index < academy_step else -1
+	academy_step = index
+	academy_action_stage = 0
+	show_academy_lesson()
+
+func _academy_panel(parent: Control, pos: Vector2, area: Vector2, border: Color) -> Panel:
+	var p := Panel.new()
+	p.position = pos
+	p.size = area
+	p.clip_contents = true
+	var st := StyleBoxFlat.new()
+	st.bg_color = Color(0.035, 0.055, 0.095, 0.98)
+	st.border_color = border
+	st.set_border_width_all(1)
+	st.set_corner_radius_all(12)
+	p.add_theme_stylebox_override("panel", st)
+	parent.add_child(p)
+	return p
+
+func _academy_line(parent: Control, value: String, pos: Vector2, area: Vector2, fs: int, col: Color = Color.WHITE, wrap: bool = false) -> Label:
+	var l := Label.new()
+	l.text = value
+	l.clip_text = true
+	l.text_overrun_behavior = TextServer.OVERRUN_TRIM_ELLIPSIS
+	if wrap: l.autowrap_mode = TextServer.AUTOWRAP_WORD_SMART
+	l.vertical_alignment = VERTICAL_ALIGNMENT_CENTER
+	l.add_theme_font_size_override("font_size", ui_font_size(fs))
+	l.add_theme_color_override("font_color", col)
+	l.position = pos
+	l.size = area
+	l.mouse_filter = Control.MOUSE_FILTER_IGNORE
+	parent.add_child(l)
+	return l
+
+func _academy_button(parent: Control, value: String, pos: Vector2, area: Vector2, callback: Callable, highlighted: bool = false) -> Button:
+	var b := Button.new()
+	b.text = value
+	b.clip_text = true
+	b.text_overrun_behavior = TextServer.OVERRUN_TRIM_ELLIPSIS
+	b.add_theme_font_size_override("font_size", ui_font_size(14))
+	b.position = pos
+	b.size = area
+	for state in ["normal", "hover", "pressed", "disabled"]:
+		var sb := StyleBoxFlat.new()
+		sb.bg_color = Color(0.11, 0.17, 0.25)
+		if highlighted: sb.bg_color = GOLD_COLOR
+		if state == "hover": sb.bg_color = sb.bg_color.lightened(0.14)
+		if state == "pressed": sb.bg_color = sb.bg_color.darkened(0.12)
+		if state == "disabled": sb.bg_color = Color(0.075, 0.09, 0.12)
+		sb.border_color = GOLD_COLOR if highlighted else Color(0.33, 0.40, 0.53)
+		sb.set_border_width_all(1)
+		sb.set_corner_radius_all(8)
+		b.add_theme_stylebox_override(state, sb)
+	var ink := Color(0.025, 0.04, 0.075) if highlighted else Color.WHITE
+	for state in ["font_color", "font_hover_color", "font_pressed_color", "font_focus_color", "font_hover_pressed_color"]:
+		b.add_theme_color_override(state, ink)
+	b.add_theme_color_override("font_disabled_color", Color(0.55, 0.60, 0.67))
+	b.mouse_default_cursor_shape = Control.CURSOR_POINTING_HAND
+	b.pressed.connect(callback)
+	parent.add_child(b)
+	return b
 
 func centered_label(text_value: String, pos: Vector2, size_value: Vector2, font_size := 18, parent: Control = root_layer) -> Label:
 	var l := label(text_value, pos, size_value, font_size, parent)
@@ -3014,199 +3296,100 @@ func show_tutorial_class_picker(tutorial_lesson: int) -> void:
 		sel_btn.add_theme_stylebox_override("normal", sel_sb_n)
 		sel_btn.add_theme_stylebox_override("hover", sel_sb_h)
 		sel_btn.pressed.connect(func():
-			selected_class = c
 			scrim.queue_free()
-			launch_tutorial_battle(tutorial_lesson)
+			launch_tutorial_battle(tutorial_lesson, c)
 		)
 		card.add_child(sel_btn)
 
-func launch_tutorial_battle(tutorial_lesson: int) -> void:
-	stop_home_music()
-	var player_class: String = selected_class if selected_class != "" else "Hope"
+func launch_tutorial_battle(tutorial_lesson: int, lesson_class: String = "") -> void:
+	# Persist only real progress; replay display must never overwrite the profile.
+	if _academy_replay_step < 0:
+		save_profile()
 	var cfg := ConfigFile.new()
 	cfg.set_value("battle", "mode", "tutorial")
 	cfg.set_value("tutorial", "lesson", tutorial_lesson)
-	cfg.set_value("tutorial", "player_class", player_class)
+	cfg.set_value("tutorial", "player_class", lesson_class if lesson_class in CLASSES else (selected_class if selected_class in CLASSES else "Hope"))
+	cfg.set_value("tutorial", "academy_step", academy_step)
 	cfg.set_value("tutorial", "lesson_complete", false)
-	# saved_step: the real academy_step to restore on return.
-	# -1 = first-time play (advance progress); >= 0 = replay (don't advance).
+	cfg.set_value("tutorial", "return_pending", false)
 	cfg.set_value("tutorial", "saved_step", _academy_replay_step)
-	cfg.save(NetworkManager.scoped_state_path("battle_setup"))
+	if cfg.save(NetworkManager.scoped_state_path("battle_setup")) != OK:
+		academy_feedback_text("Unable to open the lesson. Please try again.", false)
+		show_recovery_academy()
+		return
+	stop_home_music()
 	get_tree().change_scene_to_file("res://battle.tscn")
 
 func show_academy_lesson() -> void:
-	# Lessons 1-4, 6, and 9 run inside the real battle scene with followers
-	# on the field. Map academy_step → tutorial_lesson index and skip the UI.
-	const BATTLE_STEPS := {0: 0, 1: 1, 2: 2, 3: 3, 4: 4, 6: 5, 9: 6}
-	if BATTLE_STEPS.has(academy_step):
-		# Build the static lesson screen first so the class picker has something
-		# to sit on top of, then immediately show the picker as an overlay.
-		# The picker's confirm button calls launch_tutorial_battle() directly.
-		clear_screen(); add_background(0.68)
-		show_tutorial_class_picker(BATTLE_STEPS[academy_step])
+	if academy_step < 0 or academy_step >= ACADEMY_LESSON_COUNT:
+		show_recovery_academy()
 		return
-	clear_screen(); add_background(0.68)
+	const BATTLE_STEPS := {0:0,1:1,2:2,3:3,4:4,5:7,6:5,7:8,9:6}
+	if BATTLE_STEPS.has(academy_step):
+		launch_tutorial_battle(int(BATTLE_STEPS[academy_step]), str(ACADEMY_PATHS[academy_step]))
+		return
 	academy_action_stage = 0
-	# Lesson order used to open with "Proving Yourself" (Second Chance +
-	# Momentum) -- a discard-for-value trade-off with real cost math -- as
-	# the very first thing a brand-new player saw, before they'd learned
-	# what a zone, a follower, or even a turn was. That's the single
-	# biggest source of "the tutorial is confusing": it led with an
-	# advanced, high-complexity mechanic instead of orientation. Order is
-	# now: get your bearings (battlefield) -> take the most basic action
-	# (play a follower) -> combat -> end turn -> the other card types
-	# (spells/amulets, keywords) -> Recovery & Revive (introduces the
-	# Relapse Zone and revival, which Proving Yourself now builds on
-	# instead of preceding) -> Proving Yourself -> the higher-strategy
-	# lessons (signature cards, sponsor) -> deck building last, as the
-	# capstone right before a player would actually go build one.
-	var lesson_titles := ["THE BATTLEFIELD", "PLAY A FOLLOWER", "COMBAT", "END YOUR TURN", "SPELLS & AMULETS", "CARD EFFECTS & KEYWORDS", "RECOVERY & REVIVE", "PROVING YOURSELF", "LEADER SIGNATURE CARDS", "SPONSOR & SPONSEE", "BUILDING YOUR DECK"]
-	# Mentors now have actual names, not just job titles -- giving every lesson
-	# a consistent character voice instead of a faceless role label. The role
-	# titles are kept as a separate array (mentor_titles) purely so the
-	# portrait-lookup logic below (which matches a title's first word against
-	# CLASSES) keeps working unchanged.
-	var mentor_names := ["Dawn", "Marcus", "Marcus", "Marcus", "Priya", "Theo", "Dawn", "Theo", "Dean Alvarez", "Theo", "Dean Alvarez"]
-	var mentor_titles := ["Hope Mentor", "Courage Veteran", "Courage Veteran", "Courage Veteran", "Serenity Guardian", "Purpose Champion", "Hope Mentor", "Purpose Champion", "Recovery Academy Dean", "Purpose Champion", "Recovery Academy Dean"]
-	var lesson_class: String = CLASSES[academy_step % CLASSES.size()]
-	var accent := class_color(lesson_class)
-	header(lesson_titles[academy_step], "Lesson %d of %d • %s, %s" % [academy_step + 1, ACADEMY_LESSON_COUNT, mentor_names[academy_step], mentor_titles[academy_step]])
+	_academy_show_exercise()
 
-	# Mentor portrait chip layered onto the header, so each lesson has a face
-	# attached to its voice instead of just a name in small text — the header
-	# itself stays untouched since it's shared by every other screen.
-	var mentor_chip := Panel.new()
-	mentor_chip.position = Vector2(890, 24)
-	mentor_chip.size = Vector2(68, 68)
-	mentor_chip.add_theme_stylebox_override("panel", style(accent, 34))
-	root_layer.add_child(mentor_chip)
-	var mentor_class: String = mentor_titles[academy_step].split(" ")[0]
-	var mentor_portrait := TextureRect.new()
-	mentor_portrait.texture = class_leader_texture(mentor_class if mentor_class in CLASSES else lesson_class)
-	mentor_portrait.position = Vector2(6, 6)
-	mentor_portrait.size = Vector2(56, 56)
-	mentor_portrait.expand_mode = TextureRect.EXPAND_IGNORE_SIZE
-	mentor_portrait.stretch_mode = TextureRect.STRETCH_KEEP_ASPECT_COVERED
-	mentor_portrait.clip_contents = true
-	mentor_chip.add_child(mentor_portrait)
-
-	# Eight-segment lesson tracker between the header and the board — a
-	# constant, at-a-glance sense of progress through the Academy instead of
-	# only a "Lesson X of 8" string buried in small subtitle text.
-	var tracker := HBoxContainer.new()
-	tracker.position = Vector2(95, 104)
-	tracker.size = Vector2(1090, 14)
-	tracker.add_theme_constant_override("separation", 8)
-	root_layer.add_child(tracker)
-	var seg_w: float = (1090.0 - float(ACADEMY_LESSON_COUNT - 1) * 8.0) / float(ACADEMY_LESSON_COUNT)
-	for i in range(ACADEMY_LESSON_COUNT):
-		var segment := ColorRect.new()
-		segment.custom_minimum_size = Vector2(seg_w, 8)
-		segment.size_flags_horizontal = Control.SIZE_EXPAND_FILL
-		if i < academy_step:
-			segment.color = accent
-		elif i == academy_step:
-			segment.color = accent.lightened(0.35)
-		else:
-			segment.color = Color(1, 1, 1, 0.12)
-		tracker.add_child(segment)
-
-	var board := Panel.new()
-	board.position = Vector2(95, 126)
-	# Was 535 tall, ending at y=661 on a 720-tall screen — the heavily
-	# darkened background (add_background(0.68)) showed through that leftover
-	# 59px strip as a near-black band, making the lesson panel look like it
-	# was floating above the bottom of the screen instead of sitting on it.
-	# Extending it to the same ~20px bottom margin every other screen's
-	# footer leaves closes that gap.
-	board.size = Vector2(1090, 574)
-	board.add_theme_stylebox_override("panel", style(accent, 20))
-	root_layer.add_child(board)
-
-	# A soft interior header strip using the lesson's class color gives the
-	# board depth instead of a single flat fill from edge to edge.
-	var glow := ColorRect.new()
-	glow.position = Vector2(0, 0)
-	glow.size = Vector2(1090, 96)
-	glow.color = Color(accent.r, accent.g, accent.b, 0.14)
-	glow.mouse_filter = Control.MOUSE_FILTER_IGNORE
-	board.add_child(glow)
-	board.move_child(glow, 0)
-
-	# Every lesson previously showed the mentor's name and portrait but never
-	# actually gave them a voice -- the "teaching" was just a dry mechanical
-	# instruction line ("Click X, then click Y") with nothing tying it back
-	# to who's supposedly teaching it or why it matters. A short in-character
-	# line from that lesson's mentor, shown above the mechanical objective,
-	# gives every lesson an actual point beyond "click the highlighted thing."
-	var mentor_lines := [
-		"Alright, deep breath. Before you throw a single punch, let's just look around — the ground you're standing on is the same ground that gets you through the bad days too.",
-		"Nobody walks in here alone, kid. Every follower you drop on that field showed up for you — so show up for them. Two Play Points, one big first step.",
-		"Courage isn't swinging wild. Clear the guy in your way first, then go for the real target. Sequence matters — in cards, and in life.",
-		"Ending your turn isn't quitting — it's surviving to the next one. Watch what actually happens when the clock resets. It's more than you'd think.",
-		"Some fixes are quick — a spell, a deep breath, gone in a second. Real progress is slower, and it compounds. Let me show you both.",
-		"Words on a card aren't decoration, they're instructions. Learn to actually read them and nothing on this board will ever blindside you again.",
-		"A setback sends you to the Relapse Zone — but that zone has a door out. Watch what happens when I go get someone back.",
-		"Second Chances are real, but they're not free — you hand your opponent an opening every time you take one. Spend them like you mean it.",
-		"Every leader who's ever walked through this Academy has one card that says exactly who they are. Go find yours.",
-		"Nobody graduates from this alone. A Sponsor takes the hit meant for you — that's the whole bond, right there.",
-		"Last stop before the real world: forty cards, your rules, your program. Get this part right and everything else takes care of itself.",
+func _academy_questions() -> Array:
+	if academy_step == 8:
+		return [
+			["HOPE · Renewal", "Your leader is hurt and a valuable follower is in Relapse. Which plan fits Hope?", ["Recover and restore Defense", "Ignore healing and invest only in maximum PP", "Replace all followers with expensive spells"], 0, "Hope uses recovery and healing; Lyra's Dawn Sequence rewards successive heals."],
+			["COURAGE · Rally", "You have a strong early hand. How do you build Rally?", ["Save every follower in hand", "Keep followers entering play and pressure the leader", "Only play amulets"], 1, "Courage rewards follower entries. Rally cards have thresholds; keep the pressure on."],
+			["SERENITY · Discipline", "The opponent has several threatening followers. What supports Serenity's plan?", ["Attack with every follower blindly", "Spend PP only on high-cost followers", "Control the board with spells and amulets"], 2, "Serenity uses Exhaust, Silence and other control; Discipline thresholds strengthen its cards."],
+			["PURPOSE · Ramp", "You want to play expensive finishers earlier. What is the best plan?", ["Increase maximum PP and invest in future turns", "Spend no PP and hope to draw stronger cards", "Use only low-cost attack cards"], 0, "Purpose builds Ramp and PP advantages. A stronger economy unlocks late-game threats."]
+		]
+	return [
+		["Deck size", "Your Hope deck has 39 cards. Which change makes it eligible for the 40-card requirement?", ["Remove a card", "Add one legal card within its copy limit", "Add three cards"], 1, "A playable deck must contain exactly 40 cards."],
+		["Class restriction", "Your Hope deck has room for one card. Which card can it legally include?", ["A Courage-only follower", "A Serenity-only spell", "A Neutral follower"], 2, "Choose cards from your selected class and Neutral cards."],
+		["Copy limit", "Your deck already contains two copies of a Legendary. What should you add?", ["A third copy of that Legendary", "A different legal card within its copy limit", "Two more copies of that Legendary"], 1, "Bronze/Silver/Gold/Epic: up to 3; Legendary: 2; Platinum/Signature Platinum: 1."],
+		["Mana curve", "Your opening hand is usually full of costly cards. Which change helps early turns?", ["Add more affordable followers or spells", "Replace every cheap card with a Legendary", "Ignore card cost when building"], 0, "A good curve gives you useful plays as PP increases. Balance your early plays with finishers."]
 	]
-	var instruction := centered_label("", Vector2(70, 28), Vector2(950, 52), 22, board)
-	instruction.add_theme_color_override("font_color", Color(0.96,0.93,0.82))
 
-	var feedback_chip := Panel.new()
-	feedback_chip.position = Vector2(170, 452)
-	feedback_chip.size = Vector2(750, 56)
-	feedback_chip.pivot_offset = feedback_chip.size * 0.5
-	feedback_chip.add_theme_stylebox_override("panel", style(Color(accent.r, accent.g, accent.b, 0.55), 14))
-	board.add_child(feedback_chip)
-	academy_feedback_chip = feedback_chip
-	academy_feedback = centered_label("Complete the highlighted actions to continue.", Vector2(20, 0), Vector2(710, 56), 18, feedback_chip)
-
-	match academy_step:
-		0:
-			instruction.text = "Learn the battlefield by selecting each important zone."
-			build_zone_lesson(board)
-		1:
-			instruction.text = "Spend Play Points to place a follower onto the battlefield."
-			build_play_follower_lesson(board)
-		2:
-			instruction.text = "Attack an enemy follower, then finish by striking the enemy leader."
-			build_combat_lesson(board)
-		3:
-			instruction.text = "End your turn and see exactly what changes for both players."
-			build_end_turn_lesson(board)
-		4:
-			instruction.text = "Cast a spell for an immediate effect, then play Purpose's real Amulet for ongoing value."
-			build_spell_amulet_lesson(board)
-		5:
-			instruction.text = "Reveal each keyword to learn what it does, using a real card as the example."
-			build_keyword_lesson(board)
-		6:
-			instruction.text = "Move a follower to the Relapse Zone, recover it, then see how overdraw is Revived."
-			build_recovery_lesson(board)
-		7:
-			instruction.text = "Use Second Chance, understand its cost, then spend Momentum yourself."
-			build_second_chance_lesson(board)
-		8:
-			instruction.text = "Reveal each leader's signature card — the one card that defines their whole strategy."
-			build_signature_lesson(board)
-		9:
-			instruction.text = "Play Sponsor, choose a Sponsee, and trigger the protective bond."
-			build_sponsor_lesson(board)
-		10:
-			instruction.text = "Learn the rules for building a legal deck before you head to the Deck Builder."
-			build_deck_building_lesson(board)
-
-	# Every lesson used to just snap into view the instant clear_screen() ran,
-	# which made stepping through the Academy feel like flipping slides
-	# instead of walking through a guided sequence. A quick fade-in on the
-	# freshly-built root_layer gives each lesson a soft entrance instead of a
-	# hard cut, without touching any of the interactive logic above.
-	root_layer.modulate.a = 0.0
-	var lesson_in := create_tween()
-	lesson_in.tween_property(root_layer, "modulate:a", 1.0, 0.28)
+func _academy_show_exercise() -> void:
+	clear_screen()
+	add_background(0.78)
+	var questions := _academy_questions()
+	if academy_action_stage >= questions.size():
+		lesson_complete()
+		return
+	var q: Array = questions[academy_action_stage]
+	var container := _academy_panel(root_layer, Vector2(22, 22), Vector2(1236, 676), GOLD_COLOR)
+	_academy_line(container, "RECOVERY ACADEMY · LESSON %02d / 11" % (academy_step + 1), Vector2(22, 12), Vector2(930, 28), 15, GOLD_COLOR)
+	_academy_line(container, ACADEMY_TITLES[academy_step], Vector2(22, 42), Vector2(940, 45), 30, Color.WHITE)
+	_academy_button(container, "ACADEMY", Vector2(1034, 24), Vector2(180, 48), show_recovery_academy)
+	var card := _academy_panel(container, Vector2(22, 106), Vector2(1192, 516), Color(0.30, 0.38, 0.50))
+	_academy_line(card, "QUESTION %d / %d  ·  %s" % [academy_action_stage + 1, questions.size(), str(q[0])], Vector2(24, 16), Vector2(1144, 33), 19, GOLD_COLOR)
+	_academy_line(card, str(q[1]), Vector2(24, 57), Vector2(1144, 73), 24, Color.WHITE, true)
+	var buttons: Array[Button] = []
+	var feedback := _academy_line(card, "Choose the best answer. Incorrect answers can be retried.", Vector2(24, 366), Vector2(1144, 69), 18, Color(0.78, 0.85, 0.94), true)
+	academy_feedback = feedback
+	var answered := [false]
+	var next := _academy_button(card, "NEXT", Vector2(820, 449), Vector2(348, 48), func():
+		if not answered[0]: return
+		academy_action_stage += 1
+		if academy_action_stage >= questions.size():
+			lesson_complete()
+		else:
+			_academy_show_exercise()
+	, true)
+	next.disabled = true
+	for i in range(3):
+		var choice := _academy_button(card, "%s.  %s" % ["ABC"[i], str(q[2][i])], Vector2(24, 143 + i * 69), Vector2(1144, 56), func():
+			if answered[0]: return
+			if i != int(q[3]):
+				feedback.text = "Not quite — think about the goal and try another answer."
+				feedback.add_theme_color_override("font_color", Color(1.0, 0.79, 0.48))
+				return
+			answered[0] = true
+			for option in buttons: option.disabled = true
+			buttons[i].text += "  ✓"
+			feedback.text = "Correct. " + str(q[4])
+			feedback.add_theme_color_override("font_color", Color(0.83, 0.95, 1.0))
+			next.disabled = false
+		)
+		buttons.append(choice)
+	_academy_line(container, "Nothing in these exercises changes your collection or decks.", Vector2(24, 633), Vector2(1188, 26), 13, Color(0.63, 0.72, 0.84))
 
 func build_second_chance_lesson(board: Control) -> void:
 	# Explicit up-front reference for the discard-count -> Momentum scaling,
@@ -3306,84 +3489,34 @@ const ACADEMY_CLOSING_LINES := [
 ]
 
 func lesson_complete() -> void:
-	print("ACADEMY: lesson_complete called [step=%d, in_progress=%s]" % [academy_step, str(academy_transition_in_progress)])
 	if academy_transition_in_progress:
-		print("ACADEMY: duplicate completion ignored [step=%d]" % academy_step)
 		return
-	# Snapshot the step NOW before any await — a second call arriving during
-	# the animation delay will be blocked by academy_transition_in_progress
-	# (set inside complete_academy_lesson_once), so completing_step stays valid.
-	var completing_step := academy_step
-	var closing_line: String = ACADEMY_CLOSING_LINES[completing_step] if completing_step < ACADEMY_CLOSING_LINES.size() else "Lesson complete — moving forward."
-	academy_feedback_text("✓ %s" % closing_line)
+	complete_academy_lesson_once(academy_step)
 
-	# A quick gold pulse on the feedback chip itself turns "the text changed"
-	# into an actual celebration beat -- and a small burst of sparkles off
-	# the same chip reuses the game's existing reward-sparkle visual language
-	# (also used for pack reveals) instead of inventing a new effect.
-	if is_instance_valid(academy_feedback_chip):
-		var chip := academy_feedback_chip
-		var pulse := create_tween()
-		pulse.tween_property(chip, "scale", Vector2(1.04, 1.18), 0.14).set_trans(Tween.TRANS_QUAD).set_ease(Tween.EASE_OUT)
-		pulse.tween_property(chip, "scale", Vector2.ONE, 0.18).set_trans(Tween.TRANS_QUAD).set_ease(Tween.EASE_IN)
-		spawn_reward_sparkles(chip.global_position + chip.size * 0.5, 10, [GOLD_COLOR, Color(1, 1, 1)], 70.0)
-
-	# Give the player a moment to actually read the closing line before the
-	# screen moves on, then fade the whole lesson out rather than cutting
-	# straight to the next one. Fixed-duration timers are used instead of
-	# awaiting tween.finished, since a tween killed by an in-flight scene
-	# change here would otherwise hang this await forever and soft-lock the
-	# Academy on this screen.
-	await get_tree().create_timer(0.95).timeout
-	if is_instance_valid(root_layer):
-		var lesson_out := create_tween()
-		lesson_out.tween_property(root_layer, "modulate:a", 0.0, 0.22)
-	await get_tree().create_timer(0.22).timeout
-
-	complete_academy_lesson_once(completing_step)
-
-# Single authoritative function that owns Academy step advancement.
-# All completion paths — UI lessons and battle-lesson returns — must call
-# this instead of touching academy_step or save_profile() directly.
-# The guard prevents double-advancement if a button fires twice or if
-# lesson_complete() is called while a transition is already in flight.
-func complete_academy_lesson_once(completed_step: int) -> void:
+func complete_academy_lesson_once(completed_step: int) -> bool:
 	if academy_transition_in_progress:
-		print("ACADEMY: duplicate completion ignored [step=%d]" % completed_step)
-		return
-	# Replay-mode guard: the player finished a replayed lesson — restore the real
-	# step and return to the Academy menu without advancing real progress.
+		return false
 	if _academy_replay_step >= 0:
-		print("ACADEMY: replay completion — restoring step=%d (was replaying %d)" % [_academy_replay_step, completed_step])
 		academy_step = _academy_replay_step
 		_academy_replay_step = -1
 		show_recovery_academy()
-		return
-	if completed_step != academy_step:
-		print("ACADEMY: completion rejected — step mismatch (completed=%d academy_step=%d)" % [completed_step, academy_step])
-		return
+		return true
+	if completed_step != academy_step or completed_step < 0 or completed_step >= ACADEMY_LESSON_COUNT:
+		return false
 	academy_transition_in_progress = true
-	print("ACADEMY: completion accepted [step=%d]" % completed_step)
-
-	academy_step = clampi(completed_step + 1, 0, ACADEMY_LESSON_COUNT)
+	academy_step = completed_step + 1
 	academy_action_stage = 0
 	save_profile()
-	print("ACADEMY: progress saved [next_step=%d]" % academy_step)
-
-	# Ensure the screen is fully visible before building the next lesson —
-	# lesson_complete() fades it to 0; the battle-return path never touched it.
-	if is_instance_valid(root_layer):
-		root_layer.modulate.a = 1.0
-
-	# Clear the guard BEFORE navigation so any re-entrant calls are not blocked.
-	academy_transition_in_progress = false
-
-	if academy_step >= ACADEMY_LESSON_COUNT:
-		print("ACADEMY: graduation loaded")
-		show_academy_graduation()
-	else:
-		print("ACADEMY: returning to academy menu [next_step=%d]" % academy_step)
+	var check := ConfigFile.new()
+	if check.load(SAVE_PATH) != OK or int(check.get_value("academy", "step", -1)) != academy_step:
+		academy_step = completed_step
+		academy_transition_in_progress = false
 		show_recovery_academy()
+		_academy_line(root_layer, "Progress could not be saved. The lesson remains available; please retry.", Vector2(378, 80), Vector2(854, 24), 13, Color(1.0, 0.79, 0.48))
+		return false
+	academy_transition_in_progress = false
+	show_recovery_academy()
+	return true
 
 func build_zone_lesson(board: Control) -> void:
 	var why := {
@@ -3924,6 +4057,7 @@ func start_developer_final_boss_battle() -> void:
 	launch_selected_battle(selected_class if selected_class != "" else "Purpose", "final_boss")
 
 func launch_selected_battle(c: String, deck_mode: String, opponent_class_value: String = "Courage", opponent_mode_value: String = "prebuilt", battle_mode: String = "ai") -> void:
+	if _vs_launching: return
 	selected_class = c
 	var cfg := ConfigFile.new()
 	cfg.set_value("battle","mode",battle_mode)
@@ -3934,7 +4068,15 @@ func launch_selected_battle(c: String, deck_mode: String, opponent_class_value: 
 	opponent_mode_value = "prebuilt"
 	cfg.set_value("battle","opponent_deck_mode",opponent_mode_value)
 	cfg.set_value("battle","developer_meta",deck_mode == "meta")
-	cfg.save(NetworkManager.scoped_state_path("battle_setup"))
+	if deck_mode == "custom":
+		var ids: Array = Array(saved_decks.get(c,[]))
+		if not _vs_valid_deck(c,ids):
+			_vs_launch_error("Select a valid 40-card deck before starting.")
+			return
+		cfg.set_value("battle","player_card_ids",ids)
+	if cfg.save(NetworkManager.scoped_state_path("battle_setup")) != OK:
+		_vs_launch_error("Could not save the battle setup. Please try again.")
+		return
 	await _show_battle_intro(c, opponent_class_value)
 
 
@@ -3954,319 +4096,220 @@ func _leader_title(cls: String) -> String:
 		"Purpose":  return "Grand Architect"
 	return ""
 
+func _vs_intro_side(parent: Control, cls: String, side: String, x: float) -> Panel:
+	var accent := class_color(cls) if cls != "Sponsor" else GOLD_COLOR
+	var p := Panel.new()
+	p.position = Vector2(x,0)
+	p.size = Vector2(640,720)
+	p.clip_contents = true
+	p.mouse_filter = Control.MOUSE_FILTER_IGNORE
+	var panel_skin := StyleBoxFlat.new()
+	panel_skin.bg_color = Color(accent.r * 0.12, accent.g * 0.12, accent.b * 0.15)
+	p.add_theme_stylebox_override("panel", panel_skin)
+	parent.add_child(p)
+	# Use full source art here, not the already-cropped bust texture used by
+	# smaller menu cards. Both portraits have the same full-height frame.
+	var path := "res://assets/cards/full/jd-080.jpg" if cls == "Sponsor" else "res://assets/leaders/%s.png" % cls.to_lower()
+	var tex: Texture2D = load(path) as Texture2D if ResourceLoader.exists(path, "Texture2D") else null
+	var art := TextureRect.new()
+	art.name = "FullPortrait"
+	if tex != null:
+		var atlas := AtlasTexture.new()
+		atlas.atlas = tex
+		var margin := Vector2(tex.get_size()) * 0.035
+		atlas.region = Rect2(margin, Vector2(tex.get_size()) - margin * 2.0)
+		art.texture = atlas
+	art.position = Vector2.ZERO
+	art.size = p.size
+	art.expand_mode = TextureRect.EXPAND_IGNORE_SIZE
+	art.stretch_mode = TextureRect.STRETCH_KEEP_ASPECT_COVERED
+	art.mouse_filter = Control.MOUSE_FILTER_IGNORE
+	p.add_child(art)
+	# Dark lower-third gradient keeps the names readable without obscuring faces.
+	var grad := Gradient.new()
+	grad.offsets = PackedFloat32Array([0.0,0.50,1.0])
+	grad.colors = PackedColorArray([Color(0.01,0.015,0.03,0),Color(0.01,0.015,0.03,0.88),Color(0.01,0.015,0.03,1)])
+	var gt := GradientTexture2D.new()
+	gt.gradient = grad
+	gt.width = 8
+	gt.height = 300
+	gt.fill_from = Vector2(0,0)
+	gt.fill_to = Vector2(0,1)
+	var shade := TextureRect.new()
+	shade.texture = gt
+	shade.position = Vector2(0,416)
+	shade.size = Vector2(640,304)
+	shade.expand_mode = TextureRect.EXPAND_IGNORE_SIZE
+	shade.stretch_mode = TextureRect.STRETCH_SCALE
+	shade.mouse_filter = Control.MOUSE_FILTER_IGNORE
+	p.add_child(shade)
+	var align_left := x < 320.0
+	var mini_tag := _vs_text(p,side + "  •  " + cls.to_upper(),Vector2(30,497),Vector2(580,30),18)
+	mini_tag.horizontal_alignment = HORIZONTAL_ALIGNMENT_LEFT if align_left else HORIZONTAL_ALIGNMENT_RIGHT
+	mini_tag.add_theme_color_override("font_color",accent.lightened(0.45))
+	var nm := _vs_text(p,"THE SPONSOR" if cls == "Sponsor" else _leader_first_name(cls),Vector2(30,530),Vector2(580,62),44)
+	nm.horizontal_alignment = mini_tag.horizontal_alignment
+	nm.add_theme_color_override("font_color", Color("f7edda"))
+	var subtitle := _vs_text(p,"Final Trial" if cls == "Sponsor" else _leader_title(cls),Vector2(30,591),Vector2(580,32),21)
+	subtitle.horizontal_alignment = mini_tag.horizontal_alignment
+	var edge := ColorRect.new()
+	edge.position = Vector2(0,0)
+	edge.size = Vector2(640,5)
+	edge.color = accent
+	edge.mouse_filter = Control.MOUSE_FILTER_IGNORE
+	p.add_child(edge)
+	return p
+
+func _vs_build_intro(player_cls: String, opponent_cls: String, mode: String) -> Control:
+	var intro := Control.new()
+	intro.name = "MatchCinematic"
+	intro.size = Vector2(1280,720)
+	intro.z_index = 4095
+	intro.mouse_filter = Control.MOUSE_FILTER_STOP
+	add_child(intro)
+	var scrim := ColorRect.new()
+	scrim.color = Color(0.007,0.012,0.025)
+	scrim.mouse_filter = Control.MOUSE_FILTER_STOP
+	intro.add_child(scrim)
+	display_layout.cover(scrim)
+	var left := _vs_intro_side(intro,player_cls,"PLAYER 1" if mode == "hotseat" else "YOU",0)
+	left.name = "LeftLeader"
+	var right := _vs_intro_side(intro,opponent_cls,"PLAYER 2" if mode == "hotseat" else "OPPONENT",640)
+	right.name = "RightLeader"
+	var seam := ColorRect.new()
+	seam.position = Vector2(638,0)
+	seam.size = Vector2(4,632)
+	seam.color = GOLD_COLOR
+	seam.mouse_filter = Control.MOUSE_FILTER_IGNORE
+	intro.add_child(seam)
+	var header := ColorRect.new()
+	header.position = Vector2(0,6)
+	header.size = Vector2(1280,58)
+	header.color = Color(0.008,0.016,0.035,0.83)
+	header.mouse_filter = Control.MOUSE_FILTER_IGNORE
+	intro.add_child(header)
+	var title := "ONLINE • PRIVATE MATCH" if mode == "online" else ("LOCAL • PASS & PLAY" if mode == "hotseat" else ("FINAL TRIAL" if opponent_cls == "Sponsor" else str({"ai":"AI BATTLE","practice":"PRACTICE MATCH","training":"CLASS TRAINING","story":"STORY BATTLE","trial":"RECOVERY TRIAL"}.get(mode,"BATTLE"))))
+	_vs_text(header,title,Vector2(20,0),Vector2(1240,58),25,true)
+	var emblem := _vs_panel(intro,Vector2(565,269),Vector2(150,132),GOLD_COLOR)
+	emblem.mouse_filter = Control.MOUSE_FILTER_IGNORE
+	_vs_text(emblem,"VS",Vector2(4,4),Vector2(142,124),64,true).add_theme_color_override("font_color",GOLD_COLOR)
+	# Both portraits stay in their own half; fade instead of sliding outside
+	# the viewport or across each other.
+	left.modulate.a = 0.0
+	right.modulate.a = 0.0
+	emblem.modulate.a = 0.0
+	var anim := create_tween().set_parallel(true).set_trans(Tween.TRANS_QUAD).set_ease(Tween.EASE_OUT)
+	anim.tween_property(left,"modulate:a",1.0,0.38)
+	anim.tween_property(right,"modulate:a",1.0,0.38)
+	anim.tween_property(emblem,"modulate:a",1.0,0.5)
+	var footer := ColorRect.new()
+	footer.position = Vector2(0,632)
+	footer.size = Vector2(1280,88)
+	footer.color = Color(0.008,0.016,0.035,0.98)
+	footer.mouse_filter = Control.MOUSE_FILTER_IGNORE
+	intro.add_child(footer)
+	_vs_intro_status = _vs_text(footer,"Preparing battlefield…",Vector2(30,8),Vector2(900,36),20)
+	_vs_intro_progress = ProgressBar.new()
+	_vs_intro_progress.position = Vector2(30,55)
+	_vs_intro_progress.size = Vector2(900,12)
+	_vs_intro_progress.show_percentage = false
+	_vs_intro_progress.max_value = 100.0
+	var fill := solid_style(GOLD_COLOR,6)
+	fill.shadow_size = 0
+	_vs_intro_progress.add_theme_stylebox_override("fill",fill)
+	footer.add_child(_vs_intro_progress)
+	_vs_skip_button = _vs_button(footer,"SKIP INTRO",Vector2(954,16),Vector2(296,56),func(): _vs_skip_requested = true)
+	return intro
+
+func _vs_launch_error(message: String) -> void:
+	var dlg := _vs_panel(root_layer,Vector2(260,235),Vector2(760,250),GOLD_COLOR)
+	dlg.z_index = 100
+	_vs_text(dlg,message,Vector2(20,20),Vector2(720,135),22,true)
+	_vs_button(dlg,"CLOSE",Vector2(240,171),Vector2(280,58),func(): dlg.queue_free())
+
 func _show_battle_intro(player_class_name: String, opponent_class_name: String) -> void:
-	# Special cinematic for The Sponsor Trial.
-	if opponent_class_name == "Sponsor":
-		await _show_sponsor_cinematic()
-		return
+	if _vs_launching: return
+	_vs_launching = true
+	_vs_skip_requested = false
+	_online_set_pending(false)
+	if get_viewport().gui_get_focus_owner() != null: get_viewport().gui_get_focus_owner().release_focus()
+	var cfg := ConfigFile.new()
+	cfg.load(NetworkManager.scoped_state_path("battle_setup"))
+	var mode := str(cfg.get_value("battle","mode","ai"))
+	var intro := _vs_build_intro(player_class_name,opponent_class_name,mode)
+	# The overlay owns input while loading, including on wider phone screens.
+	var started := Time.get_ticks_msec()
+	var request := ResourceLoader.load_threaded_request("res://battle.tscn")
+	var failure := request != OK
+	var packed: PackedScene
+	while not failure and is_inside_tree():
+		var progress: Array = []
+		var state := ResourceLoader.THREAD_LOAD_LOADED if packed != null else ResourceLoader.load_threaded_get_status("res://battle.tscn",progress)
+		if state == ResourceLoader.THREAD_LOAD_LOADED:
+			if packed == null:
+				packed = ResourceLoader.load_threaded_get("res://battle.tscn") as PackedScene
+				if packed == null:
+					failure = true
+					break
+			_vs_intro_progress.value = 100
+			_vs_intro_status.text = "Battlefield ready"
+			var minimum := 1800 if mode == "online" else (2600 if opponent_class_name == "Sponsor" else 2300)
+			if _vs_skip_requested or Time.get_ticks_msec()-started >= minimum: break
+		elif state == ResourceLoader.THREAD_LOAD_IN_PROGRESS:
+			if not progress.is_empty(): _vs_intro_progress.value = float(progress[0])*100.0
+			_vs_intro_status.text = "Loading battlefield…"
+		else:
+			failure = true
+		if Time.get_ticks_msec()-started > 15000:
+			failure = true
+		await get_tree().process_frame
+	if not is_inside_tree(): return
+	if not failure and packed != null:
+		# Fade to black, not to the previous menu. A loaded PackedScene is
+		# required before this point, so there is no premature scene switch.
+		AudioManager.stop_music(0.25)
+		var curtain := ColorRect.new()
+		curtain.color = Color.BLACK
+		curtain.mouse_filter = Control.MOUSE_FILTER_STOP
+		intro.add_child(curtain)
+		display_layout.cover(curtain)
+		curtain.modulate.a = 0.0
+		var fade := create_tween()
+		fade.tween_property(curtain,"modulate:a",1.0,0.20)
+		await fade.finished
+		if not is_inside_tree(): return
+		if get_tree().change_scene_to_packed(packed) == OK: return
+		curtain.queue_free()
+	_vs_intro_status.text = "Could not load the battle. Return and start a new match."
+	_vs_skip_button.text = "RETURN"
+	for connection in _vs_skip_button.pressed.get_connections():
+		_vs_skip_button.pressed.disconnect(connection.callable)
+	_vs_skip_button.pressed.connect(func():
+		intro.queue_free()
+		_vs_launching = false
+		if mode == "online": show_online_vs_setup()
+		else: show_home()
+	)
+	if mode == "online": NetworkManager.abandon_room()
 
-	var pc := class_color(player_class_name)
-	var oc := class_color(opponent_class_name)
 
-	# ── Root overlay ──────────────────────────────────────────────────────────
-	var intro := ColorRect.new()
-	intro.color = Color(0.004, 0.006, 0.014, 1.0)
-	intro.set_anchors_and_offsets_preset(Control.PRESET_FULL_RECT)
-	intro.z_index = 4096
-	intro.mouse_filter = Control.MOUSE_FILTER_STOP
-	add_child(intro)
+var _lyra_preview_player: AudioStreamPlayer
 
-	# ── Split background — each half tinted strongly to its class colour ──────
-	var left_bg := ColorRect.new()
-	left_bg.position = Vector2(0, 0); left_bg.size = Vector2(638, 720)
-	left_bg.color = Color(pc.r * 0.13, pc.g * 0.13, pc.b * 0.17, 1.0)
-	left_bg.mouse_filter = Control.MOUSE_FILTER_IGNORE
-	intro.add_child(left_bg)
-
-	var right_bg := ColorRect.new()
-	right_bg.position = Vector2(642, 0); right_bg.size = Vector2(638, 720)
-	right_bg.color = Color(oc.r * 0.13, oc.g * 0.13, oc.b * 0.17, 1.0)
-	right_bg.mouse_filter = Control.MOUSE_FILTER_IGNORE
-	intro.add_child(right_bg)
-
-	# ── Full-height accent bars at top of each half ───────────────────────────
-	var bar_l := ColorRect.new()
-	bar_l.position = Vector2(0, 0); bar_l.size = Vector2(638, 6)
-	bar_l.color = pc; bar_l.mouse_filter = Control.MOUSE_FILTER_IGNORE
-	intro.add_child(bar_l)
-
-	var bar_r := ColorRect.new()
-	bar_r.position = Vector2(642, 0); bar_r.size = Vector2(638, 6)
-	bar_r.color = oc; bar_r.mouse_filter = Control.MOUSE_FILTER_IGNORE
-	intro.add_child(bar_r)
-
-	# ── Gold centre divider ───────────────────────────────────────────────────
-	var divider := ColorRect.new()
-	divider.position = Vector2(638, 0); divider.size = Vector2(4, 720)
-	divider.color = Color(0.88, 0.72, 0.28, 0.60)
-	divider.mouse_filter = Control.MOUSE_FILTER_IGNORE
-	intro.add_child(divider)
-
-	# Portrait frame helper — returns a Panel with art inside, starts off-screen.
-	# ── Left portrait — raw image, no frame, slides in from off-screen left ──
-	
-	var left_art := TextureRect.new()
-	left_art.texture = class_leader_texture(player_class_name)
-	left_art.expand_mode = TextureRect.EXPAND_IGNORE_SIZE
-	left_art.stretch_mode = TextureRect.STRETCH_KEEP_ASPECT_COVERED
-	left_art.position = Vector2(-700.0, 0.0)
-	left_art.size = Vector2(660, 720)
-	left_art.mouse_filter = Control.MOUSE_FILTER_IGNORE
-	left_art.modulate.a = 0.0
-	intro.add_child(left_art)
-	var left_border_top := ColorRect.new()
-	left_border_top.color = pc
-	left_border_top.position = Vector2(-700.0, 0.0)
-	left_border_top.size = Vector2(660, 4)
-	left_border_top.mouse_filter = Control.MOUSE_FILTER_IGNORE
-	intro.add_child(left_border_top)
-	left_border_top.z_index = 100
-	var left_border_bottom := ColorRect.new()
-	left_border_bottom.color = pc
-	left_border_bottom.position = Vector2(-700.0, 716.0)
-	left_border_bottom.size = Vector2(660, 4)
-	left_border_bottom.mouse_filter = Control.MOUSE_FILTER_IGNORE
-	intro.add_child(left_border_bottom)
-	left_border_bottom.z_index = 100
-	var left_border_side := ColorRect.new()
-	left_border_side.color = pc
-	left_border_side.position = Vector2(-700.0, 0.0)
-	left_border_side.size = Vector2(4, 720)
-	left_border_side.mouse_filter = Control.MOUSE_FILTER_IGNORE
-	intro.add_child(left_border_side)
-	left_border_side.z_index = 100
-	var left_border_right := ColorRect.new()
-	left_border_right.color = pc
-	left_border_right.position = Vector2(-44.0, 0.0)
-	left_border_right.size = Vector2(4, 720)
-	left_border_right.mouse_filter = Control.MOUSE_FILTER_IGNORE
-	intro.add_child(left_border_right)
-	left_border_right.z_index = 100
-	
-	
-	# Soft gradient fade on the right edge of the left portrait so it blends
-	# naturally into the dark centre rather than hard-cutting.
-	var left_fade := ColorRect.new()
-	left_fade.position = Vector2(0, 0); left_fade.size = Vector2(660, 720)
-	left_fade.mouse_filter = Control.MOUSE_FILTER_IGNORE
-	# Rendered as invisible — Godot ColorRect can't do horizontal gradients
-	# natively; the portrait STRETCH_KEEP_ASPECT_COVERED already provides a
-	# natural edge. Keep the node so the position reference is stable.
-	left_fade.color = Color(0, 0, 0, 0)
-	intro.add_child(left_fade)
-
-	# ── Right portrait — raw image, no frame, slides in from off-screen right ─
-	
-	var right_art := TextureRect.new()
-	right_art.texture = class_leader_texture(opponent_class_name)
-	right_art.expand_mode = TextureRect.EXPAND_IGNORE_SIZE
-	right_art.stretch_mode = TextureRect.STRETCH_KEEP_ASPECT_COVERED
-	right_art.flip_h = true   # mirror so they face each other
-	right_art.position = Vector2(1400.0, 0.0)
-	right_art.size = Vector2(660, 720)
-	right_art.mouse_filter = Control.MOUSE_FILTER_IGNORE
-	right_art.modulate.a = 0.0
-	intro.add_child(right_art)
-	var right_border_top := ColorRect.new()
-	right_border_top.color = oc
-	right_border_top.position = Vector2(1400.0, 0.0)
-	right_border_top.size = Vector2(660, 4)
-	right_border_top.mouse_filter = Control.MOUSE_FILTER_IGNORE
-	intro.add_child(right_border_top)
-	right_border_top.z_index = 100
-	var right_border_bottom := ColorRect.new()
-	right_border_bottom.color = oc
-	right_border_bottom.position = Vector2(1400.0, 716.0)
-	right_border_bottom.size = Vector2(660, 4)
-	right_border_bottom.mouse_filter = Control.MOUSE_FILTER_IGNORE
-	intro.add_child(right_border_bottom)
-	right_border_bottom.z_index = 100
-	var right_border_side := ColorRect.new()
-	right_border_side.color = oc
-	right_border_side.position = Vector2(2056.0, 0.0)
-	right_border_side.size = Vector2(4, 720)
-	right_border_side.mouse_filter = Control.MOUSE_FILTER_IGNORE
-	intro.add_child(right_border_side)
-	right_border_side.z_index = 100
-	
-	# ── Leader name + title — bottom-third overlay on each side ──────────────
-	# Left name plate
-	var lp_name := Label.new()
-	lp_name.text = _leader_first_name(player_class_name)
-	lp_name.position = Vector2(20, 560); lp_name.size = Vector2(620, 50)
-	lp_name.horizontal_alignment = HORIZONTAL_ALIGNMENT_LEFT
-	lp_name.add_theme_font_size_override("font_size", ui_font_size(42))
-	lp_name.add_theme_color_override("font_color", pc.lightened(0.40))
-	lp_name.add_theme_color_override("font_shadow_color", Color(0, 0, 0, 0.9))
-	lp_name.add_theme_constant_override("shadow_offset_x", 2)
-	lp_name.add_theme_constant_override("shadow_offset_y", 2)
-	lp_name.modulate.a = 0.0
-	intro.add_child(lp_name)
-
-	var lp_title := Label.new()
-	lp_title.text = _leader_title(player_class_name)
-	lp_title.position = Vector2(20, 612); lp_title.size = Vector2(620, 30)
-	lp_title.horizontal_alignment = HORIZONTAL_ALIGNMENT_LEFT
-	lp_title.add_theme_font_size_override("font_size", ui_font_size(20))
-	lp_title.add_theme_color_override("font_color", Color(1.0, 1.0, 1.0, 0.80))
-	lp_title.add_theme_color_override("font_shadow_color", Color(0, 0, 0, 0.9))
-	lp_title.add_theme_constant_override("shadow_offset_x", 1)
-	lp_title.add_theme_constant_override("shadow_offset_y", 1)
-	lp_title.modulate.a = 0.0
-	intro.add_child(lp_title)
-
-	# Right name plate (right-aligned, mirrored side)
-	var rp_name := Label.new()
-	rp_name.text = _leader_first_name(opponent_class_name)
-	rp_name.position = Vector2(640, 560); rp_name.size = Vector2(620, 50)
-	rp_name.horizontal_alignment = HORIZONTAL_ALIGNMENT_RIGHT
-	rp_name.add_theme_font_size_override("font_size", ui_font_size(42))
-	rp_name.add_theme_color_override("font_color", oc.lightened(0.40))
-	rp_name.add_theme_color_override("font_shadow_color", Color(0, 0, 0, 0.9))
-	rp_name.add_theme_constant_override("shadow_offset_x", 2)
-	rp_name.add_theme_constant_override("shadow_offset_y", 2)
-	rp_name.modulate.a = 0.0
-	intro.add_child(rp_name)
-
-	var rp_title := Label.new()
-	rp_title.text = _leader_title(opponent_class_name)
-	rp_title.position = Vector2(640, 612); rp_title.size = Vector2(620, 30)
-	rp_title.horizontal_alignment = HORIZONTAL_ALIGNMENT_RIGHT
-	rp_title.add_theme_font_size_override("font_size", ui_font_size(20))
-	rp_title.add_theme_color_override("font_color", Color(1.0, 1.0, 1.0, 0.80))
-	rp_title.add_theme_color_override("font_shadow_color", Color(0, 0, 0, 0.9))
-	rp_title.add_theme_constant_override("shadow_offset_x", 1)
-	rp_title.add_theme_constant_override("shadow_offset_y", 1)
-	rp_title.modulate.a = 0.0
-	intro.add_child(rp_title)
-
-	# ── VS label — dead centre ────────────────────────────────────────────────
-	var vs := Label.new()
-	vs.text = "VS"
-	vs.position = Vector2(490, 290); vs.size = Vector2(300, 120)
-	vs.horizontal_alignment = HORIZONTAL_ALIGNMENT_CENTER
-	vs.add_theme_font_size_override("font_size", ui_font_size(96))
-	vs.add_theme_color_override("font_color", GOLD_COLOR)
-	vs.add_theme_color_override("font_shadow_color", Color(0, 0, 0, 0.95))
-	vs.add_theme_constant_override("shadow_offset_x", 3)
-	vs.add_theme_constant_override("shadow_offset_y", 3)
-	vs.scale = Vector2(0.10, 0.10)
-	vs.pivot_offset = vs.size * 0.5
-	vs.modulate.a = 0.0
-	intro.add_child(vs)
-
-	# ── Animation ─────────────────────────────────────────────────────────────
-	var tween := create_tween().set_parallel(true)
-	tween.set_trans(Tween.TRANS_EXPO).set_ease(Tween.EASE_OUT)
-	tween.tween_property(left_art,  "position:x", 0.0,    0.65)
-	tween.tween_property(left_border_top, "position:x", 0.0, 0.65)
-	tween.tween_property(left_border_bottom, "position:x", 0.0, 0.65)
-	tween.tween_property(left_border_side, "position:x", 0.0, 0.65)
-	tween.tween_property(left_border_right, "position:x", 656.0, 0.65)
-	tween.tween_property(left_art,  "modulate:a", 1.0,    0.28)
-	tween.tween_property(right_art, "position:x", 620.0,  0.65)
-	tween.tween_property(right_border_top, "position:x", 620.0, 0.65)
-	tween.tween_property(right_border_bottom, "position:x", 620.0, 0.65)
-	tween.tween_property(right_border_side, "position:x", 1276.0, 0.65)
-	tween.tween_property(right_art, "modulate:a", 1.0,    0.28)
-	tween.tween_property(vs, "scale", Vector2(1.35, 1.35), 0.50)
-	tween.chain().tween_property(vs, "scale", Vector2.ONE, 0.16)
-	tween.tween_property(vs, "modulate:a", 1.0,         0.32)
-	tween.tween_property(lp_name,  "modulate:a", 1.0, 0.30).set_delay(0.25)
-	tween.tween_property(lp_title, "modulate:a", 1.0, 0.30).set_delay(0.33)
-	tween.tween_property(rp_name,  "modulate:a", 1.0, 0.30).set_delay(0.25)
-	tween.tween_property(rp_title, "modulate:a", 1.0, 0.30).set_delay(0.33)
-	await get_tree().create_timer(0.45).timeout   # guard — tween.finished can hang
-
-	await get_tree().create_timer(2.20).timeout
-	AudioManager.stop_music(0.55)
-	var fade := create_tween()
-	fade.tween_property(intro, "modulate:a", 0.0, 0.50)
-	await get_tree().create_timer(0.52).timeout   # guard — fade.finished can hang
-	get_tree().change_scene_to_file("res://battle.tscn")
-
-func _show_sponsor_cinematic() -> void:
-	var intro := ColorRect.new()
-	intro.color = Color(0.0, 0.0, 0.0, 1.0)
-	intro.set_anchors_and_offsets_preset(Control.PRESET_FULL_RECT)
-	intro.z_index = 4096
-	intro.mouse_filter = Control.MOUSE_FILTER_STOP
-	add_child(intro)
-
-	var watch_label := Label.new()
-	watch_label.text = "Someone has been watching your progress..."
-	watch_label.position = Vector2(160, 230)
-	watch_label.size = Vector2(960, 56)
-	watch_label.horizontal_alignment = HORIZONTAL_ALIGNMENT_CENTER
-	watch_label.add_theme_font_size_override("font_size", ui_font_size(24))
-	watch_label.add_theme_color_override("font_color", Color(0.82, 0.82, 0.82))
-	watch_label.modulate.a = 0.0
-	intro.add_child(watch_label)
-
-	var t1 := create_tween()
-	t1.tween_property(watch_label, "modulate:a", 1.0, 0.9)
-	await t1.finished
-	await get_tree().create_timer(1.3).timeout
-
-	var glow := ColorRect.new()
-	glow.color = Color(0.9, 0.72, 0.20, 0.0)
-	glow.position = Vector2(400, 120)
-	glow.size = Vector2(480, 480)
-	intro.add_child(glow)
-
-	var sponsor_art := TextureRect.new()
-	sponsor_art.texture = load("res://assets/cards/full/jd-080.jpg")
-	sponsor_art.position = Vector2(420, 132)
-	sponsor_art.size = Vector2(440, 440)
-	sponsor_art.expand_mode = TextureRect.EXPAND_IGNORE_SIZE
-	sponsor_art.stretch_mode = TextureRect.STRETCH_KEEP_ASPECT_COVERED
-	sponsor_art.clip_contents = true
-	sponsor_art.modulate.a = 0.0
-	intro.add_child(sponsor_art)
-
-	var t2 := create_tween().set_parallel(true)
-	t2.set_trans(Tween.TRANS_QUAD).set_ease(Tween.EASE_OUT)
-	t2.tween_property(sponsor_art, "modulate:a", 1.0, 0.75)
-	t2.tween_property(glow, "modulate:a", 0.22, 0.75)
-	t2.tween_property(watch_label, "modulate:a", 0.0, 0.45)
-	await t2.finished
-	await get_tree().create_timer(0.4).timeout
-
-	var name_label := Label.new()
-	name_label.text = "THE SPONSOR"
-	name_label.position = Vector2(160, 585)
-	name_label.size = Vector2(960, 52)
-	name_label.horizontal_alignment = HORIZONTAL_ALIGNMENT_CENTER
-	name_label.add_theme_font_size_override("font_size", ui_font_size(38))
-	name_label.add_theme_color_override("font_color", GOLD_COLOR)
-	name_label.modulate.a = 0.0
-	intro.add_child(name_label)
-
-	var quote_label := Label.new()
-	quote_label.text = "\"Recovery isn't about walking faster. It's about never walking alone.\""
-	quote_label.position = Vector2(140, 648)
-	quote_label.size = Vector2(1000, 72)
-	quote_label.horizontal_alignment = HORIZONTAL_ALIGNMENT_CENTER
-	quote_label.add_theme_font_size_override("font_size", ui_font_size(19))
-	quote_label.add_theme_color_override("font_color", Color(0.88, 0.88, 0.88))
-	quote_label.autowrap_mode = TextServer.AUTOWRAP_WORD_SMART
-	quote_label.modulate.a = 0.0
-	intro.add_child(quote_label)
-
-	var t3 := create_tween().set_parallel(true)
-	t3.tween_property(name_label, "modulate:a", 1.0, 0.6)
-	t3.tween_property(quote_label, "modulate:a", 1.0, 0.9)
-	await t3.finished
-	await get_tree().create_timer(2.2).timeout
-
-	AudioManager.stop_music(0.55)
-	var fade := create_tween()
-	fade.tween_property(intro, "modulate:a", 0.0, 0.65)
-	await fade.finished
-	intro.queue_free()
-	get_tree().change_scene_to_file("res://battle.tscn")
+func _play_lyra_selection() -> void:
+	if not is_instance_valid(_lyra_preview_player):
+		_lyra_preview_player = AudioStreamPlayer.new()
+		add_child(_lyra_preview_player)
+	var clips: Array = ["Lyra_01_character_selection_01.wav", "Lyra_02_character_selection_02.wav"]
+	var path := "res://assets/audio/voices/lyra/" + str(clips.pick_random())
+	if ResourceLoader.exists(path):
+		_lyra_preview_player.stream = load(path)
+		_lyra_preview_player.play()
 
 func _battle_selection_set_class(class_name_value: String) -> void:
+	if class_name_value == "Hope":
+		_play_lyra_selection()
+	elif is_instance_valid(_lyra_preview_player):
+		_lyra_preview_player.stop()
 	battle_select_class = class_name_value
 	show_match_deck_selection()
 
@@ -4299,46 +4342,9 @@ func _battle_preview_deck_ids(class_name_value: String, mode_value: String) -> A
 		if not current.is_empty():
 			return current.duplicate()
 	if mode_value == "meta":
-		var meta_recipe: Dictionary = {}
-		match class_name_value:
-			"Courage":
-				meta_recipe = {
-					"JD-030":1, "JD-016":3, "JD-017":3, "JD-018":3,
-					"JD-020":3, "JD-021":3, "JD-022":3, "JD-025":3,
-					"JD-026":2, "JD-029":2, "JD-089":3, "JD-090":3,
-					"JD-091":3, "JD-092":2
-				}
-			"Hope":
-				meta_recipe = {
-					"JD-015":1, "JD-121":3, "JD-131":3, "JD-001":3, "JD-002":3,
-					"JD-003":3, "JD-005":3, "JD-006":3, "JD-007":3,
-					"JD-009":3, "JD-011":2, "JD-013":2, "JD-081":3,
-					"JD-082":3, "JD-083":2
-				}
-			"Serenity":
-				meta_recipe = {
-					"JD-045":1, "JD-123":3, "JD-031":3, "JD-032":3,
-					"JD-033":3, "JD-034":3, "JD-035":3, "JD-036":3,
-					"JD-038":3, "JD-039":3, "JD-040":3, "JD-042":2,
-					"JD-043":2, "JD-098":2
-				}
-			"Purpose":
-				meta_recipe = {
-					"JD-060":1, "JD-080":1, "JD-122":3, "JD-078":3,
-					"JD-061":3, "JD-046":3, "JD-047":3, "JD-048":3,
-					"JD-051":3, "JD-054":3, "JD-110":3, "JD-114":3,
-					"JD-117":3, "JD-119":2
-				}
-		return _recipe_to_exact_40(meta_recipe)
+		return _recipe_to_exact_40(preload("res://wf_starter_recipes.gd").DEV_RECIPES.get(class_name_value, {}))
 	if mode_value == "final_boss":
-		# Cohesive benchmark deck: Purpose Progress + Sponsor/Sponsee engine.
-		var boss_recipe := {
-			"JD-046":3, "JD-047":3, "JD-048":3, "JD-049":3,
-			"JD-051":3, "JD-054":3, "JD-057":2, "JD-060":1,
-			"JD-061":3, "JD-078":3, "JD-080":1, "JD-110":2,
-			"JD-114":3, "JD-117":2, "JD-119":2, "JD-077":2
-		}
-		return _recipe_to_exact_40(boss_recipe)
+		return _recipe_to_exact_40(preload("res://wf_starter_recipes.gd").FINAL_BOSS)
 	var recipe: Dictionary = starter_recipe(class_name_value)
 	var result: Array = []
 	for card_id in recipe.keys():
@@ -4397,86 +4403,123 @@ func _battle_preview_stats(class_name_value: String, mode_value: String) -> Dict
 	}
 
 func show_match_deck_selection() -> void:
-	# ── Defaults ──────────────────────────────────────────────────────────────
-	if battle_select_class == "":
-		battle_select_class = selected_class if selected_class != "" else "Hope"
-	if battle_opponent_class == "":
+	if battle_select_class not in CLASSES:
+		battle_select_class = selected_class if selected_class in CLASSES else "Hope"
+	if battle_opponent_class not in CLASSES:
 		battle_opponent_class = "Courage"
 	if battle_select_mode in ["meta", "final_boss"] and not AccessManager.role_at_least(AccessManager.ROLE_OWNER):
 		battle_select_mode = "custom"
 	battle_opponent_mode = "prebuilt"
-	if battle_select_mode == "custom" and last_battle_deck_idx < 0 and deck_slots.size() > 0:
-		last_battle_deck_idx = 0
-		battle_select_class = str(deck_slots[0].get("class", "Hope"))
+	if battle_select_mode == "custom":
+		if deck_slots.is_empty():
+			last_battle_deck_idx = -1
+		else:
+			last_battle_deck_idx = clampi(last_battle_deck_idx, 0, deck_slots.size() - 1)
+			battle_select_class = str(deck_slots[last_battle_deck_idx].get("class", "Hope"))
+	else:
+		last_battle_deck_idx = -1
 
 	clear_screen()
-	add_background(0.88)
-	header("BATTLE PREPARATION", "Choose your champion and deck, then face your opponent.")
+	add_background(0.78)
+	header("BATTLE PREPARATION", "Choose your deck and opponent.")
 
-	# Shell height = 608 so bottom of screen (100+608=708) stays within 720.
-	# This keeps both BEGIN BATTLE and PRACTICE MODE visible without scrolling.
-	var shell := Panel.new()
-	shell.position = Vector2(6, 100)
-	shell.size = Vector2(1268, 608)
-	shell.clip_contents = false
-	shell.add_theme_stylebox_override("panel", style(Color(0.04, 0.06, 0.10), 0))
-	root_layer.add_child(shell)
-
-	# Left panel: all deck categories (MY DECKS / STARTER / OWNER)
-	var left_p := Panel.new()
-	left_p.position = Vector2(0, 0)
-	left_p.size = Vector2(320, 608)
-	left_p.add_theme_stylebox_override("panel", style(Color(0.05, 0.08, 0.14), 0))
-	shell.add_child(left_p)
+	var left_p := _bp_panel(root_layer, Vector2(22, 104), Vector2(302, 594), Color(0.035, 0.05, 0.09, 0.98), Color(0.29, 0.34, 0.44))
+	left_p.name = "BattlePrepDecks"
 	_bp_build_deck_list(left_p)
 
-# Battle stage: cinematic MY LEADER vs OPPONENT display
-	var stage := Panel.new()
-	stage.position = Vector2(326, 0)
-	stage.size = Vector2(942, 608)
-	stage.clip_contents = true
-
-	var stage_style := StyleBoxFlat.new()
-	stage_style.bg_color = Color(0.04, 0.06, 0.10)
-	stage_style.border_color = Color(0.12, 0.55, 1.0, 0.95)
-	stage_style.border_width_left = 2
-	stage_style.border_width_top = 2
-	stage_style.border_width_right = 2
-	stage_style.border_width_bottom = 2
-	stage_style.corner_radius_top_left = 12
-	stage_style.corner_radius_top_right = 12
-	stage_style.corner_radius_bottom_left = 12
-	stage_style.corner_radius_bottom_right = 12
-
-	stage.add_theme_stylebox_override("panel", stage_style)
-	shell.add_child(stage)
+	var stage := _bp_panel(root_layer, Vector2(336, 104), Vector2(922, 594), Color(0.035, 0.05, 0.09, 0.98), Color(0.29, 0.34, 0.44))
+	stage.name = "BattlePrepStage"
 	_bp_build_battle_stage(stage)
-	var stage_outline := Panel.new()
-	stage_outline.position = stage.position
-	stage_outline.size = stage.size
-	stage_outline.mouse_filter = Control.MOUSE_FILTER_IGNORE
-	stage_outline.z_index = 100
 
-	var outline_style := StyleBoxFlat.new()
-	outline_style.bg_color = Color.TRANSPARENT
-	outline_style.border_color = Color(0.12, 0.55, 1.0, 1.0)
-	outline_style.set_border_width_all(3)
-	outline_style.set_corner_radius_all(12)
+# Battle prep uses the existing 1280x720 design canvas; all child regions
+# have explicit bounds so mobile font scaling cannot move neighboring regions.
+func _bp_surface(bg: Color, edge: Color, radius: int = 10) -> StyleBoxFlat:
+	var sb := StyleBoxFlat.new()
+	sb.bg_color = bg
+	sb.border_color = edge
+	sb.set_border_width_all(1)
+	sb.set_corner_radius_all(radius)
+	sb.content_margin_left = 8
+	sb.content_margin_right = 8
+	sb.content_margin_top = 3
+	sb.content_margin_bottom = 3
+	return sb
 
-	stage_outline.add_theme_stylebox_override("panel", outline_style)
-	shell.add_child(stage_outline)
+func _bp_panel(parent: Control, pos: Vector2, area: Vector2, bg: Color, edge: Color) -> Panel:
+	var p := Panel.new()
+	p.position = pos
+	p.size = area
+	p.clip_contents = true
+	p.add_theme_stylebox_override("panel", _bp_surface(bg, edge))
+	parent.add_child(p)
+	return p
+
+func _bp_text(parent: Control, title: String, pos: Vector2, area: Vector2, fs: int, tone: Color = Color.WHITE, align: int = HORIZONTAL_ALIGNMENT_LEFT) -> Label:
+	var l := Label.new()
+	l.text = title
+	l.clip_text = true
+	l.text_overrun_behavior = TextServer.OVERRUN_TRIM_ELLIPSIS
+	l.add_theme_font_size_override("font_size", ui_font_size(fs))
+	l.add_theme_color_override("font_color", tone)
+	l.horizontal_alignment = align
+	l.vertical_alignment = VERTICAL_ALIGNMENT_CENTER
+	l.mouse_filter = Control.MOUSE_FILTER_IGNORE
+	l.position = pos
+	l.size = area
+	l.tooltip_text = title
+	parent.add_child(l)
+	return l
+
+func _bp_button(parent: Control, title: String, pos: Vector2, area: Vector2, callback: Callable, selected: bool = false, primary: bool = false, danger: bool = false, fs: int = 14) -> Button:
+	var b := Button.new()
+	b.text = title
+	b.clip_text = true
+	b.text_overrun_behavior = TextServer.OVERRUN_TRIM_ELLIPSIS
+	b.add_theme_font_size_override("font_size", ui_font_size(fs))
+	var bg := Color(0.09, 0.13, 0.21)
+	var edge := Color(0.30, 0.39, 0.53)
+	if selected:
+		bg = Color(0.24, 0.22, 0.15)
+		edge = GOLD_COLOR
+	if danger:
+		bg = Color(0.23, 0.09, 0.12)
+		edge = Color(0.64, 0.29, 0.34)
+	if primary:
+		bg = GOLD_COLOR
+		edge = GOLD_COLOR.lightened(0.22)
+	b.add_theme_stylebox_override("normal", _bp_surface(bg, edge, 8))
+	b.add_theme_stylebox_override("hover", _bp_surface(bg.lightened(0.14), edge.lightened(0.2), 8))
+	b.add_theme_stylebox_override("pressed", _bp_surface(bg.darkened(0.18), edge, 8))
+	b.add_theme_stylebox_override("disabled", _bp_surface(Color(0.09, 0.10, 0.13), Color(0.20, 0.22, 0.26), 8))
+	var focus := _bp_surface(Color.TRANSPARENT, Color.WHITE, 8)
+	focus.set_border_width_all(2)
+	b.add_theme_stylebox_override("focus", focus)
+	var ink := Color(0.04, 0.06, 0.10) if primary else Color(0.94, 0.95, 1.0)
+	for state in ["font_color", "font_hover_color", "font_pressed_color", "font_focus_color", "font_hover_pressed_color"]:
+		b.add_theme_color_override(state, ink)
+	b.add_theme_color_override("font_disabled_color", Color(0.53, 0.56, 0.61))
+	b.mouse_default_cursor_shape = Control.CURSOR_POINTING_HAND
+	b.position = pos
+	b.size = area
+	b.pressed.connect(callback)
+	b.tooltip_text = title
+	parent.add_child(b)
+	return b
+
+func _bp_has_slot() -> bool:
+	return battle_select_mode == "custom" and last_battle_deck_idx >= 0 and last_battle_deck_idx < deck_slots.size()
 
 func _bp_get_selected_ids() -> Array:
-	if last_battle_deck_idx >= 0 and last_battle_deck_idx < deck_slots.size():
+	if _bp_has_slot():
 		return Array(deck_slots[last_battle_deck_idx].get("cards", [])).duplicate()
-	# meta, final_boss, and prebuilt all route through the existing helper
-	return _battle_preview_deck_ids(battle_select_class, battle_select_mode if battle_select_mode in ["meta","final_boss","prebuilt"] else "prebuilt")
+	if battle_select_mode == "custom":
+		return []
+	return _battle_preview_deck_ids(battle_select_class, battle_select_mode)
 
 ## Class for the currently-selected battle deck.
 func _bp_get_selected_class() -> String:
-	if last_battle_deck_idx >= 0 and last_battle_deck_idx < deck_slots.size():
+	if _bp_has_slot():
 		return str(deck_slots[last_battle_deck_idx].get("class", "Hope"))
-	# For final_boss mode the class is fixed; for meta/prebuilt use battle_select_class
 	if battle_select_mode == "final_boss":
 		return selected_class if selected_class != "" else "Purpose"
 	return battle_select_class
@@ -4525,6 +4568,7 @@ func _bp_stats_from_ids(ids: Array) -> Dictionary:
 
 ## Select a custom slot and refresh.
 func _bp_select_slot(idx: int) -> void:
+	battle_select_mode = "custom"
 	last_battle_deck_idx = idx
 	if idx >= 0 and idx < deck_slots.size():
 		battle_select_class = str(deck_slots[idx].get("class", "Hope"))
@@ -4532,6 +4576,7 @@ func _bp_select_slot(idx: int) -> void:
 
 ## Select a prebuilt starter deck and refresh.
 func _bp_select_prebuilt(cls: String) -> void:
+	battle_select_mode = "prebuilt"
 	last_battle_deck_idx = -1
 	battle_select_class = cls
 	show_match_deck_selection()
@@ -4541,9 +4586,11 @@ func _bp_start_battle(practice: bool) -> void:
 	# Owner-mode guard: meta and final_boss are developer-only
 	if battle_select_mode in ["meta", "final_boss"] and not AccessManager.role_at_least(AccessManager.ROLE_OWNER):
 		return
+	if battle_select_mode == "custom" and (not _bp_has_slot() or _bp_slot_validation(Dictionary(deck_slots[last_battle_deck_idx])) != "VALID"):
+		return
 	var sel_class := _bp_get_selected_class()
 	battle_select_class = sel_class
-	if last_battle_deck_idx >= 0 and last_battle_deck_idx < deck_slots.size():
+	if _bp_has_slot():
 		var slot_cards: Array = Array(deck_slots[last_battle_deck_idx].get("cards", []))
 		saved_decks[sel_class] = slot_cards.duplicate()
 		selected_deck_class = sel_class
@@ -4579,6 +4626,7 @@ func _bp_copy_prebuilt(cls: String) -> void:
 		return
 	var ids := _battle_preview_deck_ids(cls, "prebuilt")
 	deck_slots.append({"name": cls + " Starter", "class": cls, "cards": ids.duplicate()})
+	battle_select_mode = "custom"
 	last_battle_deck_idx = deck_slots.size() - 1
 	save_profile()
 	show_match_deck_selection()
@@ -4715,511 +4763,196 @@ func _bp_select_mode(mode: String, cls: String) -> void:
 	show_match_deck_selection()
 
 func _bp_build_deck_list(parent: Panel) -> void:
-	var deck_panel_style := StyleBoxFlat.new()
-	deck_panel_style.bg_color = Color(0.035, 0.05, 0.10, 0.92)
-	deck_panel_style.border_color = Color(0.12, 0.55, 1.0, 0.95)
-	deck_panel_style.set_border_width_all(2)
-	deck_panel_style.set_corner_radius_all(12)
-	parent.add_theme_stylebox_override("panel", deck_panel_style)
-	centered_label("SELECT DECK", Vector2(8, 10), Vector2(300, 26), 15, parent).add_theme_color_override("font_color", GOLD_COLOR)
-	var tabs := HBoxContainer.new()
-	tabs.position = Vector2(8, 40)
-	tabs.size = Vector2(304, 34)
-	tabs.add_theme_constant_override("separation", 4)
-	parent.add_child(tabs)
-
-	var my_tab := Button.new()
-	my_tab.text = "MY DECKS"
-	my_tab.custom_minimum_size = Vector2(96, 32)
-	my_tab.pressed.connect(func():
+	_bp_text(parent, "YOUR DECKS", Vector2(14, 8), Vector2(274, 34), 20, GOLD_COLOR)
+	var owner := AccessManager.role_at_least(AccessManager.ROLE_OWNER)
+	var tab_w := 88 if owner else 134
+	var custom := battle_select_mode == "custom"
+	var prebuilt := battle_select_mode == "prebuilt"
+	_bp_button(parent, ("✓ " if custom else "") + "My Decks", Vector2(14, 48), Vector2(tab_w, 40), func():
 		battle_select_mode = "custom"
 		show_match_deck_selection()
-	)
-	my_tab.add_theme_stylebox_override("normal", style(Color(0.22, 0.32, 0.50) if battle_select_mode == "custom" else Color(0.07, 0.11, 0.19), 6))
-	tabs.add_child(my_tab)
-
-	var pre_tab := Button.new()
-	pre_tab.text = "PREBUILT"
-	pre_tab.custom_minimum_size = Vector2(96, 32)
-	pre_tab.pressed.connect(func():
+	, custom, false, false, 13)
+	_bp_button(parent, ("✓ " if prebuilt else "") + "Starters", Vector2(20 + tab_w, 48), Vector2(tab_w, 40), func():
 		battle_select_mode = "prebuilt"
 		last_battle_deck_idx = -1
 		show_match_deck_selection()
-	)
-	pre_tab.add_theme_stylebox_override("normal", style(Color(0.22, 0.32, 0.50) if battle_select_mode == "prebuilt" else Color(0.07, 0.11, 0.19), 6))
-	tabs.add_child(pre_tab)
+	, prebuilt, false, false, 13)
+	if owner:
+		_bp_button(parent, ("✓ " if not custom and not prebuilt else "") + "Dev", Vector2(26 + tab_w * 2, 48), Vector2(tab_w, 40), func():
+			_bp_select_mode("meta", battle_select_class)
+		, not custom and not prebuilt, false, false, 13)
 
-	if AccessManager.role_at_least(AccessManager.ROLE_OWNER):
-		var dev_tab := Button.new()
-		dev_tab.text = "DEV"
-		dev_tab.custom_minimum_size = Vector2(96, 32)
-		dev_tab.pressed.connect(func():
-			battle_select_mode = "meta"
-			last_battle_deck_idx = -1
-			show_match_deck_selection()
-	)
-		dev_tab.add_theme_stylebox_override("normal", style(Color(0.22, 0.32, 0.50) if battle_select_mode in ["meta", "final_boss"] else Color(0.07, 0.11, 0.19), 6))
-		tabs.add_child(dev_tab)
-
+	var section := "%d / %d saved decks" % [deck_slots.size(), MAX_DECK_SLOTS] if custom else ("Starter recipes" if prebuilt else "Owner-only decks")
+	_bp_text(parent, section, Vector2(14, 96), Vector2(274, 24), 13, Color(0.69, 0.76, 0.86))
 	var scroll := ScrollContainer.new()
-	scroll.position = Vector2(4, 78)
-	scroll.size = Vector2(308, 520)
-	scroll.vertical_scroll_mode = ScrollContainer.SCROLL_MODE_AUTO
+	scroll.name = "BattlePrepDeckScroll"
+	scroll.position = Vector2(14, 128)
+	scroll.size = Vector2(274, 392 if custom else 450)
 	scroll.horizontal_scroll_mode = ScrollContainer.SCROLL_MODE_DISABLED
+	scroll.vertical_scroll_mode = ScrollContainer.SCROLL_MODE_SHOW_ALWAYS
 	parent.add_child(scroll)
-
 	var vbox := VBoxContainer.new()
 	vbox.size_flags_horizontal = Control.SIZE_EXPAND_FILL
-	vbox.add_theme_constant_override("separation", 5)
+	vbox.add_theme_constant_override("separation", 8)
 	scroll.add_child(vbox)
 
-	# ─────── OWNER / DEVELOPER sections — shown first so no scrolling needed ──
-	if AccessManager.role_at_least(AccessManager.ROLE_OWNER) and battle_select_mode in ["meta", "final_boss"]:
-		_bp_section_hdr("OWNER  •  FINAL BOSS DECK", vbox, Color(1.0, 0.72, 0.20))
-
-		var is_fb_sel: bool = (battle_select_mode == "final_boss")
-		var fb := Panel.new()
-		fb.custom_minimum_size = Vector2(292, 54)
-		fb.add_theme_stylebox_override("panel", style(
-			Color(0.52, 0.08, 0.08) if is_fb_sel else Color(0.12, 0.05, 0.05), 8))
-		vbox.add_child(fb)
-
-		label("The Sponsor — Final Boss", Vector2(11, 7), Vector2(270, 20), 15, fb)
-		var fb_sub := label("ALL CLASSES  •  DEVELOPER ONLY", Vector2(11, 31), Vector2(270, 14), 10, fb)
-		fb_sub.add_theme_color_override("font_color", Color(1.0, 0.72, 0.20))
-
-		_bp_sel_ring(fb, is_fb_sel)
-
-		var fbtap := _bp_tap(fb.custom_minimum_size, fb)
-		fbtap.pressed.connect(func(): _bp_select_mode("final_boss", selected_class if selected_class != "" else "Purpose"))
-
-		_bp_section_hdr("OWNER  •  DEV META DECKS", vbox, Color(1.0, 0.72, 0.20))
-
-		for cls in CLASSES:
-			var is_meta_sel: bool = (battle_select_mode == "meta" and battle_select_class == cls)
-			var mb := Panel.new()
-			mb.custom_minimum_size = Vector2(292, 54)
-			mb.add_theme_stylebox_override("panel", style(
-				class_color(cls).darkened(0.35) if is_meta_sel else Color(0.12, 0.09, 0.04), 8))
-			vbox.add_child(mb)
-
-			var mbbar := ColorRect.new()
-			mbbar.color = class_color(cls); mbbar.position = Vector2(0, 0)
-			mbbar.size = Vector2(4, 54); mbbar.mouse_filter = Control.MOUSE_FILTER_IGNORE
-			mb.add_child(mbbar)
-
-			label(cls + " — Dev Meta", Vector2(11, 7), Vector2(210, 20), 14, mb)
-			var m_sub := label("DEVELOPER ONLY", Vector2(11, 31), Vector2(210, 14), 10, mb)
-			m_sub.add_theme_color_override("font_color", Color(1.0, 0.72, 0.20))
-
-			_bp_sel_ring(mb, is_meta_sel)
-
-			var mtap := _bp_tap(mb.custom_minimum_size, mb)
-			var mcls: String = str(cls)
-			mtap.pressed.connect(func(): _bp_select_mode("meta", mcls))
-
-	# ─────────────────────────── PLAYER: MY DECKS ────────────────────────────
-	if battle_select_mode == "custom":
-		_bp_section_hdr("PLAYER  •  MY DECKS", vbox, Color(0.55, 0.72, 0.95))
-
+	if custom:
 		if deck_slots.is_empty():
-			var empty_lbl := Label.new()
-			empty_lbl.text = "No custom decks yet.\nBuild one below or copy a starter."
-			empty_lbl.horizontal_alignment = HORIZONTAL_ALIGNMENT_CENTER
-			empty_lbl.autowrap_mode = TextServer.AUTOWRAP_WORD_SMART
-			empty_lbl.add_theme_font_size_override("font_size", ui_font_size(12))
-			empty_lbl.add_theme_color_override("font_color", Color(0.50, 0.56, 0.68))
-			empty_lbl.custom_minimum_size = Vector2(292, 50)
-			vbox.add_child(empty_lbl)
-		else:
-			for i in range(deck_slots.size()):
-				var slot: Dictionary = Dictionary(deck_slots[i])
-				var slot_class := str(slot.get("class", ""))
-				var slot_name  := str(slot.get("name",  "Deck %d" % (i + 1)))
-				var slot_cards: Array = Array(slot.get("cards", []))
-				var validation := _bp_slot_validation(slot)
-				var valid      := validation == "VALID"
-				var is_sel: bool = (last_battle_deck_idx == i and battle_select_mode == "custom")
-
-				var entry := Panel.new()
-				entry.custom_minimum_size = Vector2(292, 66)
-				var entry_style := StyleBoxFlat.new()
-				entry_style.bg_color = class_color(slot_class).darkened(0.48) if is_sel else Color(0.07, 0.11, 0.19)
-				entry_style.border_color = class_color(slot_class)
-				entry_style.set_border_width_all(2)
-				entry_style.set_corner_radius_all(9)
-				entry.add_theme_stylebox_override("panel", entry_style)
-				vbox.add_child(entry)
-
-				var cbar := ColorRect.new()
-				cbar.color = class_color(slot_class)
-				cbar.position = Vector2(0, 0); cbar.size = Vector2(4, 66)
-				cbar.mouse_filter = Control.MOUSE_FILTER_IGNORE
-				entry.add_child(cbar)
-
-				label(slot_name, Vector2(11, 7), Vector2(200, 22), 15, entry)
-				var cls_lbl := label(slot_class.to_upper(), Vector2(11, 31), Vector2(130, 16), 11, entry)
-				cls_lbl.add_theme_color_override("font_color", class_color(slot_class).lightened(0.38))
-
-				var cc_col := Color(0.38, 0.78, 0.50) if slot_cards.size() == 40 else Color(0.85, 0.65, 0.30)
-				centered_label("%d/40" % slot_cards.size(), Vector2(178, 7), Vector2(56, 20), 13, entry).add_theme_color_override("font_color", cc_col)
-				var badge_col := Color(0.28, 0.72, 0.42) if valid else Color(0.82, 0.32, 0.32)
-				centered_label("\u2713 VALID" if valid else "\u2717 INVALID", Vector2(178, 25), Vector2(106, 16), 10, entry).add_theme_color_override("font_color", badge_col)
-				if not valid:
-					var rl := label(validation, Vector2(11, 48), Vector2(268, 13), 9, entry)
-					rl.add_theme_color_override("font_color", Color(0.80, 0.52, 0.52))
-					rl.clip_text = true
-
-				_bp_sel_ring(entry, is_sel)
-
-				var ci := i
-				var tap := _bp_tap(entry.custom_minimum_size, entry)
-				tap.pressed.connect(func(): _bp_select_slot(ci))
-
-		if deck_slots.size() < MAX_DECK_SLOTS:
-			var nb := Button.new()
-			nb.text = "+  CREATE NEW DECK"
-			nb.custom_minimum_size = Vector2(292, 42)
-			nb.add_theme_font_size_override("font_size", ui_font_size(13))
-			nb.add_theme_stylebox_override("normal", style(Color(0.11, 0.18, 0.30), 8))
-			nb.pressed.connect(_bp_open_deck_builder_new)
-			vbox.add_child(nb)
-
-	# ──────────────────────── STARTER: PREBUILT DECKS ────────────────────────
-	if battle_select_mode == "prebuilt":
-		_bp_section_hdr("STARTER  •  PREBUILT DECKS", vbox, Color(0.55, 0.72, 0.95))
-
+			var empty := Label.new()
+			empty.text = "No custom decks yet.\nCreate one below or copy a starter."
+			empty.autowrap_mode = TextServer.AUTOWRAP_WORD_SMART
+			empty.horizontal_alignment = HORIZONTAL_ALIGNMENT_CENTER
+			empty.add_theme_font_size_override("font_size", ui_font_size(14))
+			empty.add_theme_color_override("font_color", Color(0.68, 0.76, 0.86))
+			empty.custom_minimum_size = Vector2(246, 82)
+			vbox.add_child(empty)
+		for i in range(deck_slots.size()):
+			var slot: Dictionary = Dictionary(deck_slots[i])
+			var cls := str(slot.get("class", "Hope"))
+			var title := str(slot.get("name", "Deck %d" % (i + 1)))
+			var valid := _bp_slot_validation(slot) == "VALID"
+			var chosen := last_battle_deck_idx == i
+			var count := Array(slot.get("cards", [])).size()
+			_bp_deck_row(vbox, title, "%s · %d/40 · %s" % [cls, count, "Ready" if valid else "Needs edit"], chosen, class_color(cls), func(): _bp_select_slot(i))
+		var create := _bp_button(parent, "+ Create new deck", Vector2(14, 536), Vector2(274, 44), _bp_open_deck_builder_new, false, false, false, 15)
+		create.disabled = deck_slots.size() >= MAX_DECK_SLOTS
+	elif prebuilt:
 		for cls in CLASSES:
-			var is_pb_sel: bool = (last_battle_deck_idx == -1 and battle_select_class == cls and battle_select_mode == "prebuilt")
-			var pb := Panel.new()
-			pb.custom_minimum_size = Vector2(292, 56)
-			var pb_style := StyleBoxFlat.new()
-			pb_style.bg_color = class_color(cls).darkened(0.50) if is_pb_sel else Color(0.07, 0.11, 0.19)
-			pb_style.border_color = class_color(cls)
-			pb_style.set_border_width_all(2)
-			pb_style.set_corner_radius_all(8)
-			pb.add_theme_stylebox_override("panel", pb_style)
-			vbox.add_child(pb)
+			var c: String = str(cls)
+			_bp_deck_row(vbox, c + " Starter", "%d cards" % _battle_preview_deck_ids(c, "prebuilt").size(), c == battle_select_class, class_color(c), func(): _bp_select_prebuilt(c))
+	elif owner:
+		_bp_deck_row(vbox, "The Sponsor", "Final boss · Owner only", battle_select_mode == "final_boss", GOLD_COLOR, func(): _bp_select_mode("final_boss", selected_class if selected_class != "" else "Purpose"))
+		for cls in CLASSES:
+			var c: String = str(cls)
+			_bp_deck_row(vbox, c + " Meta", "Developer deck", battle_select_mode == "meta" and c == battle_select_class, class_color(c), func(): _bp_select_mode("meta", c))
 
-			var pbbar := ColorRect.new()
-			pbbar.color = class_color(cls); pbbar.position = Vector2(0, 0)
-			pbbar.size = Vector2(4, 56); pbbar.mouse_filter = Control.MOUSE_FILTER_IGNORE
-			pb.add_child(pbbar)
-
-			label(cls + " Starter", Vector2(11, 8), Vector2(185, 20), 15, pb)
-			var sub_lbl := label("40 cards  \u2713  PREBUILT", Vector2(11, 32), Vector2(185, 16), 10, pb)
-			sub_lbl.add_theme_color_override("font_color", Color(0.42, 0.78, 0.50))
-
-			_bp_sel_ring(pb, is_pb_sel)
-
-			# Left side: tap to select prebuilt
-			var pbtap := _bp_tap(Vector2(230, 56), pb)
-			var ccls: String = str(cls)
-			pbtap.pressed.connect(func(): _bp_select_prebuilt(ccls))
-
-			# Right side: COPY → creates a new custom slot
-			if deck_slots.size() < MAX_DECK_SLOTS:
-				var cpb := _bp_tap(Vector2(52, 56), pb)
-				cpb.position = Vector2(236, 0)
-				var ccls2: String = str(cls)
-				cpb.pressed.connect(func(): _bp_copy_prebuilt(ccls2))
-				var copy_lbl := centered_label("COPY\n\u2192", Vector2(236, 6), Vector2(52, 36), 9, pb)
-				copy_lbl.add_theme_color_override("font_color", Color(0.65, 0.78, 1.0))
-				copy_lbl.mouse_filter = Control.MOUSE_FILTER_IGNORE
-
-
+func _bp_deck_row(parent: VBoxContainer, title: String, detail: String, chosen: bool, accent: Color, callback: Callable) -> void:
+	var row := Panel.new()
+	row.custom_minimum_size = Vector2(246, 70)
+	row.clip_contents = true
+	row.add_theme_stylebox_override("panel", _bp_surface(Color(0.19, 0.17, 0.12) if chosen else Color(0.06, 0.09, 0.15), GOLD_COLOR if chosen else Color(0.20, 0.27, 0.38), 8))
+	parent.add_child(row)
+	var bar := ColorRect.new()
+	bar.color = accent
+	bar.position = Vector2(4, 10)
+	bar.size = Vector2(3, 50)
+	bar.mouse_filter = Control.MOUSE_FILTER_IGNORE
+	row.add_child(bar)
+	_bp_text(row, ("✓ " if chosen else "") + title, Vector2(14, 7), Vector2(226, 27), 16, GOLD_COLOR if chosen else Color.WHITE)
+	_bp_text(row, detail, Vector2(14, 37), Vector2(226, 24), 12, Color(0.76, 0.81, 0.90))
+	var hit := Button.new()
+	hit.flat = true
+	hit.set_anchors_and_offsets_preset(Control.PRESET_FULL_RECT)
+	hit.mouse_default_cursor_shape = Control.CURSOR_POINTING_HAND
+	hit.tooltip_text = title + "\n" + detail
+	var focus := _bp_surface(Color.TRANSPARENT, Color.WHITE, 8)
+	focus.set_border_width_all(2)
+	hit.add_theme_stylebox_override("focus", focus)
+	hit.add_theme_stylebox_override("hover", _bp_surface(Color(1, 1, 1, 0.05), Color(0.62, 0.70, 0.80), 8))
+	hit.pressed.connect(callback)
+	row.add_child(hit)
 
 func _bp_build_battle_stage(stage: Panel) -> void:
-	var my_class  := _bp_get_selected_class()
+	var my_class := _bp_get_selected_class()
 	var opp_class: String = str(battle_opponent_class)
-	var my_col    := class_color(my_class)
-	var opp_col   := class_color(opp_class)
-
-	# Dual tinted backgrounds — each leader's class color bleeds into their half.
-	# The stage is 942 px wide; the VS strip is centered, so both leader zones
-	# must be exactly (942 - 100) / 2 = 431 px wide.
-	var bg_my := ColorRect.new()
-	bg_my.color = Color(0.04, 0.06, 0.10, 1.0)
-	bg_my.position = Vector2.ZERO; bg_my.size = Vector2(431, 608)
-	bg_my.mouse_filter = Control.MOUSE_FILTER_IGNORE
-	stage.add_child(bg_my)
-
-	var bg_vs := ColorRect.new()
-	bg_vs.color = Color(0.02, 0.03, 0.06, 1.0)
-	bg_vs.position = Vector2(431, 0); bg_vs.size = Vector2(80, 608)
-	bg_vs.mouse_filter = Control.MOUSE_FILTER_IGNORE
-	stage.add_child(bg_vs)
-
-	var bg_opp := ColorRect.new()
-	bg_opp.color = Color(0.04, 0.06, 0.10, 1.0)
-	bg_opp.position = Vector2(511, 0); bg_opp.size = Vector2(431, 608)
-	bg_opp.mouse_filter = Control.MOUSE_FILTER_IGNORE
-	stage.add_child(bg_opp)
-
-	_bp_build_my_leader_zone(stage, my_class, my_col)
+	_bp_build_my_leader_zone(stage, my_class, class_color(my_class))
 	_bp_build_vs_zone(stage)
-	_bp_build_opp_zone(stage, opp_class, opp_col)
+	_bp_build_opp_zone(stage, opp_class, class_color(opp_class))
 
-	# ── Full-width BEGIN BATTLE bar at the bottom ─────────────────────────────
-	var is_valid: bool = true
-	if last_battle_deck_idx >= 0 and last_battle_deck_idx < deck_slots.size():
+	var is_valid := battle_select_mode in ["meta", "final_boss", "prebuilt"]
+	if _bp_has_slot():
 		is_valid = _bp_slot_validation(Dictionary(deck_slots[last_battle_deck_idx])) == "VALID"
-	elif battle_select_mode not in ["meta", "final_boss", "prebuilt"]:
-		is_valid = false
+	var footer := _bp_panel(stage, Vector2(12, 510), Vector2(898, 72), Color(0.055, 0.079, 0.12), Color(0.23, 0.29, 0.39))
+	var begin := _bp_button(footer, "BEGIN BATTLE", Vector2(12, 10), Vector2(546, 52), func(): _bp_start_battle(false), false, true, false, 22)
+	begin.disabled = not is_valid
+	var practice := _bp_button(footer, "PRACTICE MODE", Vector2(570, 10), Vector2(316, 52), func(): _bp_start_battle(true), false, false, false, 16)
+	practice.tooltip_text = "Long timer · No ranked rewards"
+	practice.disabled = not is_valid
 
-	var begin_b := button("\u2694  BEGIN BATTLE", Vector2(12, 504), Vector2(918, 48),
-		func(): _bp_start_battle(false), stage)
-	begin_b.add_theme_font_size_override("font_size", ui_font_size(22))
-	if is_valid:
-		begin_b.add_theme_stylebox_override("normal", solid_style(GOLD_COLOR, 8))
-		begin_b.add_theme_color_override("font_color", Color(0.04, 0.06, 0.10))
-	else:
-		begin_b.add_theme_stylebox_override("normal", style(Color(0.22, 0.16, 0.08), 0))
-		begin_b.add_theme_color_override("font_color", Color(0.50, 0.40, 0.28))
-		begin_b.disabled = true
-
-	var prac_b := button("PRACTICE MODE  \u2022  Long timer  \u2022  No ranked rewards",
-		Vector2(12, 558), Vector2(918, 40), func(): _bp_start_battle(true), stage)
-	prac_b.add_theme_font_size_override("font_size", ui_font_size(13))
-	prac_b.add_theme_stylebox_override("normal", style(Color(0.12, 0.26, 0.16), 0))
-	if not is_valid: prac_b.disabled = true
+func _bp_portrait(parent: Control, x: int, cls: String, accent: Color, title: String) -> void:
+	_bp_text(parent, title, Vector2(x, 10), Vector2(414, 30), 17, Color(0.78, 0.83, 0.91))
+	var frame := _bp_panel(parent, Vector2(x, 44), Vector2(414, 258), Color(0.01, 0.016, 0.028), accent)
+	var lv := _LeaderView.new()
+	lv.setup(cls, Vector2(414, 258))
+	frame.add_child(lv)
+	lv.mouse_filter = Control.MOUSE_FILTER_IGNORE
+	var grad := ColorRect.new()
+	grad.color = Color(0.005, 0.01, 0.02, 0.92)
+	grad.position = Vector2(0, 213)
+	grad.size = Vector2(414, 45)
+	grad.mouse_filter = Control.MOUSE_FILTER_IGNORE
+	frame.add_child(grad)
+	_bp_text(frame, cls.to_upper(), Vector2(12, 213), Vector2(390, 45), 22, Color.WHITE, HORIZONTAL_ALIGNMENT_CENTER)
+	var outline := Panel.new()
+	outline.size = frame.size
+	outline.mouse_filter = Control.MOUSE_FILTER_IGNORE
+	var edge := _bp_surface(Color.TRANSPARENT, accent, 10)
+	edge.set_border_width_all(2)
+	outline.add_theme_stylebox_override("panel", edge)
+	frame.add_child(outline)
 
 ## MY LEADER zone — x=0, w=431
 func _bp_build_my_leader_zone(parent: Control, my_class: String, my_col: Color) -> void:
-	var PX := 8; var PY := 8; var PW := 415; var PH := 304
-
-	# Outer zone glow (behind the framed portrait)
-	var glow := ColorRect.new()
-	glow.color = Color(my_col, 0.07)
-	glow.position = Vector2(0, 0); glow.size = Vector2(431, PY + PH + 4)
-	glow.mouse_filter = Control.MOUSE_FILTER_IGNORE
-	parent.add_child(glow)
-	var gt := glow.create_tween().set_loops()
-	gt.set_trans(Tween.TRANS_SINE).set_ease(Tween.EASE_IN_OUT)
-	gt.tween_property(glow, "color:a", 0.18, 2.2)
-	gt.tween_property(glow, "color:a", 0.03, 2.2)
-
-	# Portrait frame
-	var frame := Panel.new()
-	frame.position = Vector2(PX, PY); frame.size = Vector2(PW, PH)
-	frame.clip_contents = true
-	var fs := StyleBoxFlat.new()
-	fs.bg_color = Color(0.01, 0.015, 0.03)
-	fs.set_corner_radius_all(10)
-	fs.border_color = my_col; fs.set_border_width_all(2)
-	frame.add_theme_stylebox_override("panel", fs)
-	parent.add_child(frame)
-
-	# LeaderView: layered animated portrait (blink, hair sway, aura pulse)
-	var lv := _LeaderView.new()
-	lv.setup(my_class, Vector2(PW, PH))
-	lv.pivot_offset = Vector2(PW * 0.5, PH * 0.5)
-	frame.add_child(lv)
-
-	# Entrance scale animation on the whole view
-	lv.scale = Vector2(0.96, 0.96)
-	var at := lv.create_tween().set_trans(Tween.TRANS_BACK).set_ease(Tween.EASE_OUT)
-	at.tween_property(lv, "scale", Vector2.ONE, 0.38)
-
-	# Subtle class tint overlay (sits above LeaderView, below badges)
-	var tint := ColorRect.new()
-	tint.color = Color(my_col, 0.08)
-	tint.position = Vector2.ZERO; tint.size = Vector2(PW, PH)
-	tint.mouse_filter = Control.MOUSE_FILTER_IGNORE
-	frame.add_child(tint)
-
-	# "MY LEADER" badge — top-left corner of portrait
-	var badge := Panel.new()
-	badge.position = Vector2(0, 0); badge.size = Vector2(138, 28)
-	var bs := StyleBoxFlat.new(); bs.bg_color = Color(my_col.darkened(0.22), 0.92)
-	bs.corner_radius_bottom_right = 8
-	badge.add_theme_stylebox_override("panel", bs)
-	frame.add_child(badge)
-	centered_label("MY LEADER", Vector2(0, 0), Vector2(138, 28), 13, badge).add_theme_color_override("font_color", Color.WHITE)
-
-	# Class name overlay at portrait bottom
-	var grad := Panel.new()
-	grad.position = Vector2(0, PH - 54); grad.size = Vector2(PW, 54)
-	grad.mouse_filter = Control.MOUSE_FILTER_IGNORE
-	var gs := StyleBoxFlat.new(); gs.bg_color = Color(0.005, 0.01, 0.02, 0.90)
-	grad.add_theme_stylebox_override("panel", gs)
-	frame.add_child(grad)
-	centered_label(my_class.to_upper(), Vector2(0, 6), Vector2(PW, 28), 22, grad).add_theme_color_override("font_color", my_col.lightened(0.35))
-
-	# ── Below portrait: deck info + actions ───────────────────────────────────
+	var x := 14
+	_bp_portrait(parent, x, my_class, my_col, "YOUR LEADER")
 	var ids := _bp_get_selected_ids()
-	var is_custom: bool = (last_battle_deck_idx >= 0 and last_battle_deck_idx < deck_slots.size())
-	var is_owner_mode: bool = (battle_select_mode in ["meta", "final_boss"])
-	var slot_name := ""; var val_text := ""; var valid: bool = true
-
-	if is_custom:
+	var custom := _bp_has_slot()
+	var title := "No deck selected"
+	var status := "Create a deck or choose a starter."
+	var valid := false
+	if custom:
 		var slot: Dictionary = Dictionary(deck_slots[last_battle_deck_idx])
-		slot_name = str(slot.get("name", "Custom Deck"))
-		val_text = _bp_slot_validation(slot); valid = (val_text == "VALID")
-	elif is_owner_mode:
-		slot_name = (my_class + " Dev Meta") if battle_select_mode == "meta" else "Sponsor \u2014 Final Boss"
-		val_text = "DEVELOPER ONLY \u2014 ALWAYS VALID"; valid = true
-	else:
-		slot_name = my_class + " Starter Deck"
-		val_text = "LEGAL PREBUILT \u2014 ALWAYS VALID"; valid = true
-
-	var by := PY + PH + 8
-	label(slot_name, Vector2(PX, by), Vector2(PW, 22), 15, parent)
-	by += 25
-	var vc := Color(0.28, 0.80, 0.44) if valid else Color(0.90, 0.28, 0.28)
-	var vl := label(("\u2713  " if valid else "\u2717  ") + val_text, Vector2(PX, by), Vector2(PW, 18), 10, parent)
-	vl.add_theme_color_override("font_color", vc)
-	by += 22
+		title = str(slot.get("name", "Custom deck"))
+		var reason := _bp_slot_validation(slot)
+		valid = reason == "VALID"
+		status = "Ready to battle" if valid else "Needs edit: " + reason
+	elif battle_select_mode == "prebuilt":
+		title = my_class + " Starter"
+		status = "Prebuilt deck"
+		valid = true
+	elif battle_select_mode in ["meta", "final_boss"]:
+		title = "The Sponsor — Final Boss" if battle_select_mode == "final_boss" else my_class + " Dev Meta"
+		status = "Owner-only deck"
+		valid = true
+	_bp_text(parent, title, Vector2(x, 311), Vector2(414, 32), 21, Color.WHITE)
+	_bp_text(parent, ("✓ " if valid else "") + status, Vector2(x, 347), Vector2(414, 24), 13, Color(0.83, 0.89, 0.97) if valid else Color(1.0, 0.79, 0.48))
 	var st := _bp_stats_from_ids(ids)
-	var sl := label("%d/40  \u2022  AVG %.1f  \u2022  %dF  \u2022  %dS" % [
-		ids.size(), float(st.get("average", 0.0)), int(st.get("followers", 0)), int(st.get("skills", 0))],
-		Vector2(PX, by), Vector2(PW, 18), 12, parent)
-	sl.add_theme_color_override("font_color", Color(0.58, 0.70, 0.94))
-	by += 20
-
-	if is_custom:
-		var ew := 100
-		var eb := button("\u270F EDIT", Vector2(PX, by), Vector2(ew, 34), _bp_open_deck_builder_edit, parent)
-		eb.add_theme_font_size_override("font_size", ui_font_size(12))
-		eb.add_theme_stylebox_override("normal", style(Color(0.15, 0.24, 0.40), 6))
-		var cb4 := button("\u2295 COPY", Vector2(PX + ew + 3, by), Vector2(ew, 34), _bp_duplicate_slot, parent)
-		cb4.add_theme_font_size_override("font_size", ui_font_size(12))
-		cb4.add_theme_stylebox_override("normal", style(Color(0.15, 0.24, 0.40), 6))
-		if deck_slots.size() >= MAX_DECK_SLOTS: cb4.disabled = true
-		var rb3 := button("\u270E NAME", Vector2(PX + (ew + 3) * 2, by), Vector2(ew, 34), _bp_rename_overlay, parent)
-		rb3.add_theme_font_size_override("font_size", ui_font_size(12))
-		rb3.add_theme_stylebox_override("normal", style(Color(0.15, 0.24, 0.40), 6))
-		var dlb := button("\u2717 DEL", Vector2(PX + (ew + 3) * 3, by), Vector2(ew, 34), _bp_confirm_delete, parent)
-		dlb.add_theme_font_size_override("font_size", ui_font_size(12))
-		dlb.add_theme_stylebox_override("normal", style(Color(0.30, 0.10, 0.10), 6))
+	if not ids.is_empty():
+		_bp_text(parent, "%d cards  ·  Avg PP %.1f  ·  %d followers" % [ids.size(), float(st.get("average", 0.0)), int(st.get("followers", 0))], Vector2(x, 375), Vector2(414, 26), 14, Color(0.70, 0.78, 0.90))
+	if custom:
+		_bp_button(parent, "Edit deck", Vector2(x, 411), Vector2(203, 40), _bp_open_deck_builder_edit, false, false, false, 14)
+		_bp_button(parent, "Rename", Vector2(x + 211, 411), Vector2(203, 40), _bp_rename_overlay, false, false, false, 14)
+		var copy := _bp_button(parent, "Duplicate", Vector2(x, 459), Vector2(203, 40), _bp_duplicate_slot, false, false, false, 14)
+		copy.disabled = deck_slots.size() >= MAX_DECK_SLOTS
+		_bp_button(parent, "Delete", Vector2(x + 211, 459), Vector2(203, 40), _bp_confirm_delete, false, false, true, 14)
+	elif battle_select_mode == "prebuilt":
+		var copy := _bp_button(parent, "Copy to My Decks", Vector2(x, 411), Vector2(414, 48), func(): _bp_copy_prebuilt(my_class))
+		copy.disabled = deck_slots.size() >= MAX_DECK_SLOTS
+	elif battle_select_mode == "custom":
+		_bp_button(parent, "Browse starter decks", Vector2(x, 411), Vector2(414, 48), func(): _bp_select_prebuilt(my_class))
 
 ## VS divider strip — x=431, w=100
 func _bp_build_vs_zone(parent: Control) -> void:
-	var VX := 431; var VW := 80
-
-	# Vertical gold lines flanking the VS text — centered in the 998 px stage
-	var lt := ColorRect.new()
-	lt.color = Color(GOLD_COLOR, 0.30)
-	lt.position = Vector2(VX + VW / 2 - 1, 18); lt.size = Vector2(2, 148)
-	lt.mouse_filter = Control.MOUSE_FILTER_IGNORE
-	parent.add_child(lt)
-
-	centered_label("VS", Vector2(VX, 166), Vector2(VW, 100), 48, parent).add_theme_color_override("font_color", GOLD_COLOR)
-
-	var lb := ColorRect.new()
-	lb.color = Color(GOLD_COLOR, 0.30)
-	lb.position = Vector2(VX + VW / 2 - 1, 266); lb.size = Vector2(2, 210)
-	lb.mouse_filter = Control.MOUSE_FILTER_IGNORE
-	parent.add_child(lb)
-
-	# Vertical separator between left deck panel and stage
-	var left_sep := ColorRect.new()
-	left_sep.color = Color(GOLD_COLOR, 0.12)
-	left_sep.position = Vector2(0, 0); left_sep.size = Vector2(2, 492)
-	left_sep.mouse_filter = Control.MOUSE_FILTER_IGNORE
-	parent.add_child(left_sep)
+	var chip := _bp_panel(parent, Vector2(435, 147), Vector2(52, 52), Color(0.11, 0.105, 0.09), GOLD_COLOR)
+	_bp_text(chip, "VS", Vector2(0, 0), Vector2(52, 52), 20, GOLD_COLOR, HORIZONTAL_ALIGNMENT_CENTER)
 
 ## OPPONENT zone — x=549, w=431
 func _bp_build_opp_zone(parent: Control, opp_class: String, opp_col: Color) -> void:
-	var OX := 511; var OW := 431
-	var PX := OX + 8; var PY := 8; var PW := 415; var PH := 304
-
-	# Pulsing aura (slightly offset phase from MY side for visual interest)
-	var glow := ColorRect.new()
-	glow.color = Color(opp_col, 0.07)
-	glow.position = Vector2(OX, 0); glow.size = Vector2(OW, PY + PH + 4)
-	glow.mouse_filter = Control.MOUSE_FILTER_IGNORE
-	parent.add_child(glow)
-	var gt := glow.create_tween().set_loops()
-	gt.set_trans(Tween.TRANS_SINE).set_ease(Tween.EASE_IN_OUT)
-	gt.tween_property(glow, "color:a", 0.18, 2.6)
-	gt.tween_property(glow, "color:a", 0.03, 2.6)
-
-	# Portrait frame
-	var frame := Panel.new()
-	frame.position = Vector2(PX, PY); frame.size = Vector2(PW, PH)
-	frame.clip_contents = true
-	var fs := StyleBoxFlat.new()
-	fs.bg_color = Color(0.01, 0.015, 0.03)
-	fs.set_corner_radius_all(10)
-	fs.border_color = opp_col; fs.set_border_width_all(2)
-	frame.add_theme_stylebox_override("panel", fs)
-	parent.add_child(frame)
-
-	# LeaderView: layered animated portrait (blink, hair sway, aura pulse)
-	var lv_opp := _LeaderView.new()
-	lv_opp.setup(opp_class, Vector2(PW, PH))
-	lv_opp.pivot_offset = Vector2(PW * 0.5, PH * 0.5)
-	frame.add_child(lv_opp)
-
-	# Entrance animation (slightly offset from MY side)
-	lv_opp.scale = Vector2(0.96, 0.96)
-	var at := lv_opp.create_tween().set_trans(Tween.TRANS_BACK).set_ease(Tween.EASE_OUT)
-	at.tween_property(lv_opp, "scale", Vector2.ONE, 0.42)
-
-	# Subtle class tint overlay
-	var tint := ColorRect.new()
-	tint.color = Color(opp_col, 0.08)
-	tint.position = Vector2.ZERO; tint.size = Vector2(PW, PH)
-	tint.mouse_filter = Control.MOUSE_FILTER_IGNORE
-	frame.add_child(tint)
-
-	# "OPPONENT" badge — top-right of portrait
-	var badge := Panel.new()
-	badge.position = Vector2(PW - 138, 0); badge.size = Vector2(138, 28)
-	var bds := StyleBoxFlat.new(); bds.bg_color = Color(opp_col.darkened(0.22), 0.92)
-	bds.corner_radius_bottom_left = 8
-	badge.add_theme_stylebox_override("panel", bds)
-	frame.add_child(badge)
-	centered_label("OPPONENT", Vector2(0, 0), Vector2(138, 28), 13, badge).add_theme_color_override("font_color", Color.WHITE)
-
-	# Class name overlay at portrait bottom
-	var grad := Panel.new()
-	grad.position = Vector2(0, PH - 54); grad.size = Vector2(PW, 54)
-	grad.mouse_filter = Control.MOUSE_FILTER_IGNORE
-	var gs := StyleBoxFlat.new(); gs.bg_color = Color(0.005, 0.01, 0.02, 0.90)
-	grad.add_theme_stylebox_override("panel", gs)
-	frame.add_child(grad)
-	centered_label(opp_class.to_upper(), Vector2(0, 6), Vector2(PW, 28), 22, grad).add_theme_color_override("font_color", opp_col.lightened(0.35))
-
-	# ── Below portrait: choose opponent ──────────────────────────────────────
-	var by := PY + PH + 8
-	centered_label("CHOOSE OPPONENT", Vector2(PX, by), Vector2(PW, 22), 14, parent).add_theme_color_override("font_color", Color(0.60, 0.72, 0.96))
-	by += 24
-
-	# 2x2 class selector grid
-	var btn_w := int((PW - 8) / 2)
+	var x := 494
+	_bp_portrait(parent, x, opp_class, opp_col, "OPPONENT")
+	_bp_text(parent, "Choose opponent", Vector2(x, 311), Vector2(414, 32), 21, Color.WHITE)
 	for i in range(CLASSES.size()):
 		var cls: String = str(CLASSES[i])
-		var col := i % 2; var row := i / 2
-		var bx := PX + col * (btn_w + 8)
-		var btn_y := by + row * 38
-		var ob := Panel.new()
-		ob.position = Vector2(bx, btn_y); ob.size = Vector2(btn_w, 34)
-		var is_osel: bool = (cls == opp_class)
-		ob.add_theme_stylebox_override("panel", style(
-			class_color(cls).darkened(0.22) if is_osel else Color(0.06, 0.09, 0.16), 8))
-		parent.add_child(ob)
-		_bp_sel_ring(ob, is_osel)
-		centered_label(cls.to_upper(), Vector2(4, 0), Vector2(btn_w - 8, 34), 15, ob).add_theme_color_override(
-			"font_color", class_color(cls).lightened(0.30) if is_osel else Color.WHITE)
-		var otap := _bp_tap(ob.size, ob)
-		var c_opp: String = cls
-		otap.pressed.connect(func(): battle_opponent_class = c_opp; show_match_deck_selection())
-
-	by += 80
-	# Opponent deck info + preview button
+		var chosen := cls == opp_class
+		var col := i % 2
+		var row := floori(float(i) / 2.0)
+		_bp_button(parent, ("✓ " if chosen else "") + cls, Vector2(x + col * 211, 351 + row * 48), Vector2(203, 40), func():
+			battle_opponent_class = cls
+			show_match_deck_selection()
+		, chosen, false, false, 15)
 	var opp_s := _battle_preview_stats(opp_class, "prebuilt")
-	var oi := label("Prebuilt Deck  \u2022  40 cards  \u2022  AVG %.1f" % float(opp_s.get("average", 0.0)),
-		Vector2(PX, by), Vector2(PW - 110, 18), 11, parent)
-	oi.add_theme_color_override("font_color", Color(0.55, 0.65, 0.88))
-	var c_cls: String = opp_class
-	var prev_b := button("\ud83d\udd0d  VIEW DECK", Vector2(PX + PW - 106, by - 4), Vector2(106, 24),
-		func(): _show_battle_deck_preview(c_cls, "prebuilt", true), parent)
-	prev_b.add_theme_font_size_override("font_size", ui_font_size(12))
-	prev_b.add_theme_stylebox_override("normal", style(Color(0.10, 0.18, 0.30), 6))
-	prev_b.add_theme_stylebox_override("hover",  style(Color(0.18, 0.30, 0.50), 6))
-
+	_bp_text(parent, "%d cards · Avg PP %.1f" % [int(opp_s.get("count", 0)), float(opp_s.get("average", 0.0))], Vector2(x, 456), Vector2(246, 43), 13, Color(0.70, 0.78, 0.90))
+	_bp_button(parent, "View deck", Vector2(x + 254, 456), Vector2(160, 43), func(): _show_battle_deck_preview(opp_class, "prebuilt", true), false, false, false, 14)
 
 func _show_battle_deck_preview(class_name_value: String, mode_value: String, opponent_preview: bool) -> void:
 	if opponent_preview:
@@ -5511,6 +5244,8 @@ func class_description(c: String) -> String:
 		_: return "Growth, planning, and powerful finishers"
 
 func choose_class(c: String) -> void:
+	if c == "Hope":
+		_play_lyra_selection()
 	selected_class = c; selected_deck_class = c
 	grant_starter_collection(c)
 	build_starter_deck(c)
@@ -5533,9 +5268,6 @@ func grant_starter_collection(c: String) -> void:
 
 func starter_recipe(c: String) -> Dictionary:
 	var recipe: Dictionary = preload("res://wf_starter_recipes.gd").RECIPES.get(c, {}).duplicate()
-	if c == "Hope" and recipe.has("JD-015"):
-		recipe["JD-210"] = recipe["JD-015"]
-		recipe.erase("JD-015")
 	return recipe
 
 func build_starter_deck(c: String) -> void:
@@ -5564,260 +5296,374 @@ func stages_for_chapter(chapter: int) -> Array:
 func chapter_count() -> int:
 	return CHAPTER_META.size()
 
+# Journeys Dawn campaign presentation — two screens only.
+const JD_CAMPAIGN_GOLD := Color("e9c781")
+const JD_CAMPAIGN_INK := Color("f4f1eb")
+const JD_CAMPAIGN_MUTED := Color("aebed1")
+
+func _jd_campaign_box(parent: Control, pos: Vector2, dimensions: Vector2, edge: Color, fill: Color = Color("101b2c"), radius: int = 12, weight: int = 1) -> Panel:
+	var p := Panel.new()
+	var skin := StyleBoxFlat.new()
+	skin.bg_color = fill
+	skin.border_color = edge
+	skin.set_border_width_all(weight)
+	skin.set_corner_radius_all(radius)
+	skin.shadow_color = Color(0.0,0.0,0.0,0.35)
+	skin.shadow_size = 4
+	p.add_theme_stylebox_override("panel",skin)
+	p.mouse_filter = Control.MOUSE_FILTER_IGNORE
+	p.position = pos
+	p.size = dimensions
+	parent.add_child(p)
+	return p
+
+func _jd_campaign_text(parent: Control, value: String, pos: Vector2, dimensions: Vector2, fs: int, tint: Color = JD_CAMPAIGN_INK, align: int = HORIZONTAL_ALIGNMENT_LEFT) -> Label:
+	var l := Label.new()
+	l.add_theme_font_size_override("font_size",ui_font_size(fs))
+	l.add_theme_color_override("font_color",tint)
+	l.autowrap_mode = TextServer.AUTOWRAP_WORD_SMART
+	l.horizontal_alignment = align
+	l.vertical_alignment = VERTICAL_ALIGNMENT_CENTER
+	l.mouse_filter = Control.MOUSE_FILTER_IGNORE
+	l.text = value
+	l.custom_minimum_size = Vector2(dimensions.x,0)
+	parent.add_child(l)
+	l.position = pos
+	l.size = dimensions
+	return l
+
+func _jd_campaign_button(parent: Control, value: String, pos: Vector2, dimensions: Vector2, callback: Callable, primary: bool = false, fs: int = 17) -> Button:
+	var b := button(value,pos,dimensions,callback,parent)
+	b.add_theme_font_size_override("font_size",ui_font_size(fs))
+	for state in ["normal","hover","pressed","disabled","focus"]:
+		var skin := StyleBoxFlat.new()
+		skin.set_corner_radius_all(8)
+		skin.set_border_width_all(1)
+		skin.content_margin_left = 8
+		skin.content_margin_right = 8
+		skin.bg_color = JD_CAMPAIGN_GOLD if primary else Color("1c2b40")
+		skin.border_color = JD_CAMPAIGN_GOLD if primary else Color("536682")
+		if state == "hover":
+			skin.bg_color = JD_CAMPAIGN_GOLD.lightened(0.16) if primary else Color("2a405b")
+			skin.border_color = JD_CAMPAIGN_GOLD
+		if state == "pressed":
+			skin.bg_color = JD_CAMPAIGN_GOLD.darkened(0.1) if primary else Color("132035")
+		if state == "disabled":
+			skin.bg_color = Color("151d2a")
+			skin.border_color = Color("3a485b")
+		if state == "focus":
+			skin.draw_center = false
+			skin.border_color = Color.WHITE
+			skin.set_border_width_all(2)
+		b.add_theme_stylebox_override(state,skin)
+	for color_key in ["font_color","font_hover_color","font_pressed_color","font_focus_color"]:
+		b.add_theme_color_override(color_key,Color("171b24") if primary else JD_CAMPAIGN_INK)
+	b.add_theme_color_override("font_disabled_color",Color("a9b6c8"))
+	b.mouse_default_cursor_shape = Control.CURSOR_POINTING_HAND
+	return b
+
+func _jd_campaign_strip(parent: Control, pos: Vector2, dimensions: Vector2, tint: Color) -> void:
+	var r := ColorRect.new()
+	r.color = tint
+	r.mouse_filter = Control.MOUSE_FILTER_IGNORE
+	parent.add_child(r)
+	r.position = pos
+	r.size = dimensions
+
+func _jd_campaign_progress(parent: Control, pos: Vector2, width: float, completed: int, total: int, tint: Color) -> void:
+	if total <= 0: return
+	var segment := (width - float(total-1)*4.0)/float(total)
+	for i in range(total):
+		_jd_campaign_strip(parent,pos + Vector2(i*(segment+4.0),0),Vector2(segment,5),tint if i < completed else Color("33445b"))
+
+func _jd_campaign_available(cfg: ConfigFile, stage_id: int) -> bool:
+	return stage_id <= clampi(int(cfg.get_value("story","unlocked_stage_%s" % selected_class,1)),1,24) or _story_cleared(cfg,stage_id)
+
+func _jd_campaign_completed(cfg: ConfigFile, stages: Array) -> int:
+	var count := 0
+	for stage in stages:
+		if _story_cleared(cfg,int(stage["id"])): count += 1
+	return count
+
+func _jd_campaign_next(cfg: ConfigFile) -> Dictionary:
+	for stage in story_stages_for_leader(selected_class):
+		if _jd_campaign_available(cfg,int(stage["id"])) and not _story_cleared(cfg,int(stage["id"])):
+			return stage
+	return {}
+
+func _jd_campaign_header(kicker: String, title: String, back: String, action: Callable) -> void:
+	_jd_campaign_text(root_layer,kicker,Vector2(26,7),Vector2(914,27),15,JD_CAMPAIGN_GOLD)
+	_jd_campaign_text(root_layer,title,Vector2(24,35),Vector2(930,59),38)
+	_jd_campaign_button(root_layer,back,Vector2(1016,26),Vector2(240,50),action,false,16)
+	_jd_campaign_strip(root_layer,Vector2(24,96),Vector2(1232,1),Color("506079"))
+
+func _jd_campaign_portrait(parent: Control, leader: String) -> void:
+	# Use the original leader portrait (not the class-selection landscape art).
+	# The art fills one deliberate frame rather than floating in a larger panel.
+	var frame := _jd_campaign_box(parent,Vector2(8,8),Vector2(426,392),Color("344760"),Color("0b1423"),8)
+	frame.name = "LeaderArtwork"
+	frame.clip_contents = true
+	var path := "res://assets/leaders/%s.png" % leader.to_lower()
+	var art := TextureRect.new()
+	art.name = "CampaignPortrait"
+	if ResourceLoader.exists(path,"Texture2D"):
+		art.texture = load(path) as Texture2D
+	else:
+		art.texture = class_leader_texture(leader)
+	art.expand_mode = TextureRect.EXPAND_IGNORE_SIZE
+	art.stretch_mode = TextureRect.STRETCH_KEEP_ASPECT_COVERED
+	art.mouse_filter = Control.MOUSE_FILTER_IGNORE
+	frame.add_child(art)
+	art.size = frame.size
+	var gradient := Gradient.new()
+	gradient.offsets = PackedFloat32Array([0.0,0.48,1.0])
+	gradient.colors = PackedColorArray([Color(0.025,0.045,0.08,0.0),Color(0.025,0.045,0.08,0.84),Color("101b2c")])
+	var texture := GradientTexture2D.new()
+	texture.gradient = gradient
+	texture.width = 8
+	texture.height = 180
+	texture.fill_from = Vector2(0,0)
+	texture.fill_to = Vector2(0,1)
+	var shade := TextureRect.new()
+	shade.texture = texture
+	shade.expand_mode = TextureRect.EXPAND_IGNORE_SIZE
+	shade.stretch_mode = TextureRect.STRETCH_SCALE
+	shade.mouse_filter = Control.MOUSE_FILTER_IGNORE
+	frame.add_child(shade)
+	shade.position = Vector2(0,204)
+	shade.size = Vector2(426,188)
+	_jd_campaign_text(frame,leader.to_upper(),Vector2(18,268),Vector2(390,25),15,JD_CAMPAIGN_GOLD)
+	_jd_campaign_text(frame,_leader_first_name(leader),Vector2(17,293),Vector2(392,48),34)
+	_jd_campaign_text(frame,_leader_title(leader),Vector2(18,342),Vector2(390,32),18,JD_CAMPAIGN_MUTED)
+
+func _jd_campaign_reward(stage: Dictionary) -> String:
+	var reward: Array[String] = []
+	if int(stage.get("gold",0)) > 0: reward.append("%d gold" % int(stage["gold"]))
+	if int(stage.get("packs",0)) > 0: reward.append("%d pack%s" % [int(stage["packs"]),"s" if int(stage["packs"]) != 1 else ""])
+	return " + ".join(reward) if not reward.is_empty() else "No bonus reward"
+
 func show_story_chapters() -> void:
-	# The overview screen that sits above the per-chapter roads: the whole
-	# newcomer arc — nothing to a life rebuilt — read as four distinct acts
-	# instead of one long, undifferentiated string of battle cards.
-	if selected_class == "":
-		clear_screen(); add_background(0.70)
-		header("STORY MODE", "One day at a time — four chapters of the same journey")
-		label("CHOOSE YOUR LEADER FIRST", Vector2(380, 245), Vector2(520, 60), 34).horizontal_alignment = HORIZONTAL_ALIGNMENT_CENTER
-		label("Story Mode plays as you — pick who you're stepping into the fight as before your first battle.", Vector2(320, 320), Vector2(640, 70), 19).horizontal_alignment = HORIZONTAL_ALIGNMENT_CENTER
+	if selected_class not in CLASSES:
+		_story_scene(1)
+		_jd_campaign_header("STORY MODE","The Journey","HOME",show_home)
+		var welcome := _jd_campaign_box(root_layer,Vector2(268,152),Vector2(744,394),JD_CAMPAIGN_GOLD)
+		_jd_campaign_text(welcome,"Choose your leader",Vector2(24,34),Vector2(696,75),34,JD_CAMPAIGN_INK,HORIZONTAL_ALIGNMENT_CENTER)
+		_jd_campaign_text(welcome,"Follow their recovery journey through four chapters and 24 encounters.",Vector2(60,122),Vector2(624,110),22,JD_CAMPAIGN_MUTED,HORIZONTAL_ALIGNMENT_CENTER)
 		pending_after_class_choice = show_story_chapters
-		button("CHOOSE MY LEADER", Vector2(485, 420), Vector2(310, 60), show_class_choice)
-		button("HOME", Vector2(40, 645), Vector2(180, 48), show_home)
+		_jd_campaign_button(welcome,"CHOOSE LEADER",Vector2(140,274),Vector2(464,68),show_class_choice,true,20)
 		return
-	clear_screen(); add_background(0.62)
-	header("STORY MODE", "One day at a time — four chapters of the same journey")
-	currency_bar()
-	var cfg := ConfigFile.new(); cfg.load(SAVE_PATH)
-	var unlocked := int(cfg.get_value("story", "unlocked_stage_%s" % selected_class, 1))
-
+	var cfg := ConfigFile.new()
+	cfg.load(SAVE_PATH)
+	var next := _jd_campaign_next(cfg)
+	var all_stages := story_stages_for_leader(selected_class)
+	var completed := _jd_campaign_completed(cfg,all_stages)
+	var act := int(next.get("chapter",CHAPTER_META.size()))
+	_story_scene(act)
+	_jd_campaign_header("JOURNEYS DAWN  /  STORY MODE  /  "+selected_class.to_upper(),"The Journey","HOME",show_home)
+	var chapters := _jd_campaign_box(root_layer,Vector2(24,112),Vector2(774,584),Color("41536a"),Color("0c1626"))
+	chapters.name = "CampaignChapters"
+	_jd_campaign_text(chapters,"Choose a chapter",Vector2(18,10),Vector2(490,38),23)
+	_jd_campaign_text(chapters,"%d of %d complete" % [completed,all_stages.size()],Vector2(526,12),Vector2(228,34),16,JD_CAMPAIGN_MUTED,HORIZONTAL_ALIGNMENT_RIGHT)
 	for i in range(CHAPTER_META.size()):
-		var meta: Dictionary = CHAPTER_META[i]
-		var chapter_num := i + 1
-		var stages := stages_for_chapter(chapter_num)
-		var first_id := int(stages[0]["id"])
-		var last_id := int(stages[stages.size() - 1]["id"])
-		var cleared_count := 0
-		for stage in stages:
-			if bool(cfg.get_value("story", "cleared_%s_%d" % [selected_class, int(stage["id"])], false)):
-				cleared_count += 1
-		var available := first_id <= unlocked
-		var complete := cleared_count == stages.size()
+		var chapter := i+1
+		var stages := stages_for_chapter(chapter)
+		if stages.is_empty(): continue
+		var done := _jd_campaign_completed(cfg,stages)
+		var available := _jd_campaign_available(cfg,int(stages[0]["id"]))
+		var active := int(next.get("chapter",0)) == chapter and available
+		var edge := JD_CAMPAIGN_GOLD if active else Color("3c4c61")
+		var row := _jd_campaign_box(chapters,Vector2(12,54+i*129),Vector2(750,119),edge,Color("1a2b40") if active else Color("121e30"),10,2 if active else 1)
+		row.name = "Chapter%d" % chapter
+		var tile := _jd_campaign_box(row,Vector2(10,10),Vector2(92,99),edge,Color("23364e") if available else Color("192432"),8)
+		_jd_campaign_text(tile,"ACT",Vector2(0,11),Vector2(92,22),12,JD_CAMPAIGN_GOLD if active else JD_CAMPAIGN_MUTED,HORIZONTAL_ALIGNMENT_CENTER)
+		_jd_campaign_text(tile,"%02d" % chapter,Vector2(0,33),Vector2(92,50),32,JD_CAMPAIGN_INK if available else JD_CAMPAIGN_MUTED,HORIZONTAL_ALIGNMENT_CENTER)
+		_jd_campaign_text(row,str(CHAPTER_META[i]["title"]),Vector2(118,4),Vector2(434,41),24,JD_CAMPAIGN_INK)
+		_jd_campaign_text(row,str(CHAPTER_META[i]["subtitle"]),Vector2(119,46),Vector2(424,38),15,JD_CAMPAIGN_MUTED)
+		_jd_campaign_progress(row,Vector2(120,98),270,done,stages.size(),JD_CAMPAIGN_GOLD)
+		_jd_campaign_text(row,"%d / %d" % [done,stages.size()],Vector2(402,84),Vector2(142,29),15,JD_CAMPAIGN_MUTED)
+		var status := "COMPLETED" if done == stages.size() else ("CURRENT ACT" if active else ("AVAILABLE" if available else "LOCKED"))
+		_jd_campaign_text(row,status,Vector2(556,15),Vector2(180,26),13,JD_CAMPAIGN_GOLD if active else JD_CAMPAIGN_MUTED,HORIZONTAL_ALIGNMENT_CENTER)
+		var open := _jd_campaign_button(row,"REPLAY" if done == stages.size() else ("OPEN CHAPTER" if available else "LOCKED"),Vector2(552,48),Vector2(184,54),show_story_mode.bind(chapter),active,14)
+		open.name = "OpenChapter"
+		open.disabled = not available
+	var hero := _jd_campaign_box(root_layer,Vector2(814,112),Vector2(442,584),Color("536682"))
+	hero.name = "CampaignLeader"
+	_jd_campaign_portrait(hero,selected_class)
+	_jd_campaign_text(hero,"%d of %d encounters completed" % [completed,all_stages.size()],Vector2(20,406),Vector2(402,30),18)
+	_jd_campaign_progress(hero,Vector2(20,445),402,completed,all_stages.size(),JD_CAMPAIGN_GOLD)
+	var next_label := "CONTINUE JOURNEY" if not next.is_empty() else "REPLAY FINAL ACT"
+	var next_act := int(next.get("chapter",CHAPTER_META.size()))
+	_jd_campaign_button(hero,next_label,Vector2(20,466),Vector2(402,58),show_story_mode.bind(next_act),true,19)
+	_jd_campaign_button(hero,"REPLAY TRAINING",Vector2(20,534),Vector2(402,40),show_first_day_intro,false,14)
 
-		var pos := Vector2(60 + i * 300, 190)
-		var size_value := Vector2(270, 420)
-		var panel := Panel.new(); panel.position = pos; panel.size = size_value
-		panel.add_theme_stylebox_override("panel", style(class_color(str(stages[0]["class"])) if available else Color(0.18, 0.20, 0.24), 18))
-		root_layer.add_child(panel)
 
-		var badge_text := "COMPLETE" if complete else ("IN PROGRESS" if available else "LOCKED")
-		var badge_color := GOLD_COLOR if complete else (Color(0.82, 0.92, 1.0) if available else Color(0.55, 0.57, 0.62))
-		var badge := label("CHAPTER %d — %s" % [chapter_num, badge_text], Vector2(16, 20), Vector2(238, 22), 13, panel)
-		badge.horizontal_alignment = HORIZONTAL_ALIGNMENT_CENTER
-		badge.add_theme_color_override("font_color", badge_color)
+func _story_cleared(cfg: ConfigFile, stage_id: int) -> bool:
+	return bool(cfg.get_value("story", "cleared_%s_%d" % [selected_class, stage_id], false))
 
-		var title_label := label(str(meta["title"]), Vector2(14, 50), Vector2(242, 60), 24, panel)
-		title_label.horizontal_alignment = HORIZONTAL_ALIGNMENT_CENTER
-		title_label.autowrap_mode = TextServer.AUTOWRAP_WORD_SMART
+func _story_scene(chapter: int) -> void:
+	clear_screen()
+	var backdrop := ColorRect.new()
+	backdrop.color = Color(0.025, 0.027, 0.035)
+	backdrop.mouse_filter = Control.MOUSE_FILTER_IGNORE
+	root_layer.add_child(backdrop)
+	display_layout.cover(backdrop)
+	var path := "res://assets/story/%s/act_%02d.jpg" % [selected_class.to_lower(), chapter]
+	if not ResourceLoader.exists(path):
+		path = "res://assets/story/act_%02d.jpg" % chapter
+	if ResourceLoader.exists(path):
+		var art := TextureRect.new()
+		art.texture = load(path)
+		art.expand_mode = TextureRect.EXPAND_IGNORE_SIZE
+		art.stretch_mode = TextureRect.STRETCH_KEEP_ASPECT_COVERED
+		art.mouse_filter = Control.MOUSE_FILTER_IGNORE
+		root_layer.add_child(art)
+		display_layout.cover(art)
+	else:
+		var gradient := Gradient.new()
+		gradient.colors = PackedColorArray([Color(0.025, 0.027, 0.035), class_color(selected_class).darkened(0.82), Color(0.025, 0.027, 0.035)])
+		gradient.offsets = PackedFloat32Array([0.0, 0.58, 1.0])
+		var tex := GradientTexture2D.new()
+		tex.gradient = gradient
+		tex.width = 640
+		tex.height = 360
+		tex.fill_from = Vector2(0, 0)
+		tex.fill_to = Vector2(1, 1)
+		var art := TextureRect.new()
+		art.texture = tex
+		art.expand_mode = TextureRect.EXPAND_IGNORE_SIZE
+		art.mouse_filter = Control.MOUSE_FILTER_IGNORE
+		root_layer.add_child(art)
+		display_layout.cover(art)
+	var shade := ColorRect.new()
+	shade.color = Color(0.01, 0.012, 0.018, 0.42)
+	shade.mouse_filter = Control.MOUSE_FILTER_IGNORE
+	root_layer.add_child(shade)
+	display_layout.cover(shade)
 
-		var sub_label := label(str(meta["subtitle"]), Vector2(20, 116), Vector2(230, 60), 14, panel)
-		sub_label.horizontal_alignment = HORIZONTAL_ALIGNMENT_CENTER
-		sub_label.autowrap_mode = TextServer.AUTOWRAP_WORD_SMART
-		sub_label.add_theme_color_override("font_color", Color(0.78, 0.84, 0.92))
+func _story_text(value: String, pos: Vector2, dimensions: Vector2, font_size: int, parent: Control = root_layer) -> Label:
+	var l := label(value, pos, dimensions, font_size, parent)
+	l.add_theme_color_override("font_color", Color(0.94, 0.90, 0.82))
+	l.mouse_filter = Control.MOUSE_FILTER_IGNORE
+	return l
 
-		# A small progress bar instead of just text, so completion reads at a
-		# glance before the player even opens the chapter.
-		var bar_bg := ColorRect.new()
-		bar_bg.color = Color(0.15, 0.16, 0.19)
-		bar_bg.position = Vector2(24, 200)
-		bar_bg.size = Vector2(222, 10)
-		panel.add_child(bar_bg)
-		var bar_fill := ColorRect.new()
-		bar_fill.color = GOLD_COLOR if available else Color(0.35, 0.37, 0.42)
-		var fill_ratio := float(cleared_count) / float(stages.size())
-		bar_fill.size = Vector2(222 * fill_ratio, 10)
-		bar_fill.position = Vector2(24, 200)
-		panel.add_child(bar_fill)
-		var progress_label := label("%d / %d STAGES CLEARED" % [cleared_count, stages.size()], Vector2(16, 218), Vector2(238, 22), 12, panel)
-		progress_label.horizontal_alignment = HORIZONTAL_ALIGNMENT_CENTER
-		progress_label.add_theme_color_override("font_color", Color(0.7, 0.72, 0.78))
+func _story_button(value: String, pos: Vector2, dimensions: Vector2, callback: Callable) -> Button:
+	return _jd_market_button(root_layer, value, pos, dimensions, callback, class_color(selected_class).lightened(0.30))
 
-		if not available:
-			var lock_notice := label("🔒\nFINISH THE PREVIOUS CHAPTER", Vector2(20, 260), Vector2(230, 60), 13, panel)
-			lock_notice.horizontal_alignment = HORIZONTAL_ALIGNMENT_CENTER
-			lock_notice.add_theme_color_override("font_color", Color(0.6, 0.62, 0.68))
-
-		var chapter_num_value := chapter_num
-		var enter := button("REVISIT" if complete else ("CONTINUE" if available else "LOCKED"), Vector2(35, 350), Vector2(200, 48), func(): show_story_mode(chapter_num_value), panel)
-		enter.disabled = not available
-
-	button("HOME", Vector2(40, 645), Vector2(180, 48), show_home)
+func _story_portrait(leader: String, pos: Vector2, dimensions: Vector2) -> void:
+	var art := TextureRect.new()
+	art.texture = class_leader_texture(leader)
+	art.expand_mode = TextureRect.EXPAND_IGNORE_SIZE
+	art.stretch_mode = TextureRect.STRETCH_KEEP_ASPECT_CENTERED
+	art.position = pos
+	art.size = dimensions
+	art.mouse_filter = Control.MOUSE_FILTER_IGNORE
+	root_layer.add_child(art)
 
 func show_story_mode(chapter: int = 1) -> void:
-	clear_screen(); add_background(0.66)
-	var meta: Dictionary = CHAPTER_META[chapter - 1]
-	header("STORY MODE — CHAPTER %d: %s" % [chapter, str(meta["title"]).to_upper()], str(meta["subtitle"]))
-	currency_bar()
-	var cfg := ConfigFile.new(); cfg.load(SAVE_PATH)
-	var unlocked := int(cfg.get_value("story", "unlocked_stage_%s" % selected_class, 1))
-	var chapter_stages := stages_for_chapter(chapter)
-
-	# A connecting road behind the stage cards so the chapter reads as one
-	# continuous journey instead of disconnected panels — cleared and
-	# unlocked stretches light up, the rest of the road stays dim. Spacing is
-	# derived from the stage count instead of a fixed 234px so a chapter can
-	# carry more than 5 stages (e.g. an extra named-character battle) without
-	# cards overflowing the 1280-wide screen.
-	var stage_count := chapter_stages.size()
-	var spacing: float = 1170.0 / float(stage_count)
-	var card_width: float = spacing - 24.0
-	var road := ColorRect.new()
-	road.color = Color(0.9, 0.82, 0.5, 0.35)
-	road.position = Vector2(95, 218)
-	road.size = Vector2(1090, 4)
-	root_layer.add_child(road)
-	for i in range(stage_count - 1):
-		var stage_id := int(chapter_stages[i]["id"])
-		var lit := stage_id < unlocked or bool(cfg.get_value("story", "cleared_%s_%d" % [selected_class, stage_id], false))
-		var seg := ColorRect.new()
-		seg.color = GOLD_COLOR if lit else Color(0.35, 0.37, 0.42, 0.4)
-		seg.position = Vector2(95 + i * spacing + 5, 216)
-		seg.size = Vector2(spacing - 10.0, 8)
-		root_layer.add_child(seg)
-
-	for i in range(stage_count):
-		var stage: Dictionary = chapter_stages[i]
-		var stage_id := int(stage["id"])
-		var cleared := bool(cfg.get_value("story", "cleared_%s_%d" % [selected_class, stage_id], false))
-		var available := stage_id <= unlocked
-		var pos := Vector2(60 + i * spacing, 168)
-		var size_value := Vector2(card_width, 400)
-
-		# A round waypoint marker sitting on the road above each card — filled
-		# gold when cleared, outlined when it's the current stage, dim/locked
-		# otherwise — so progress reads at a glance before you even look at
-		# the cards themselves.
-		var marker := Panel.new()
-		marker.position = Vector2(pos.x + size_value.x / 2.0 - 16, 200)
-		marker.size = Vector2(32, 32)
-		var marker_style := StyleBoxFlat.new()
-		marker_style.set_corner_radius_all(16)
-		marker_style.border_color = Color(0.05, 0.06, 0.09)
-		marker_style.set_border_width_all(2)
-		if cleared:
-			marker_style.bg_color = GOLD_COLOR
-		elif available:
-			marker_style.bg_color = class_color(str(stage["class"]))
-		else:
-			marker_style.bg_color = Color(0.22, 0.24, 0.28)
-		marker.add_theme_stylebox_override("panel", marker_style)
-		root_layer.add_child(marker)
-		var marker_label := label("✓" if cleared else str(stage_id), Vector2(0, 4), Vector2(32, 24), 14, marker)
-		marker_label.horizontal_alignment = HORIZONTAL_ALIGNMENT_CENTER
-
-		var panel := Panel.new(); panel.position = pos; panel.size = size_value
-		panel.clip_contents = false
-		panel.add_theme_stylebox_override("panel", style(class_color(str(stage["class"])) if available else Color(0.18, 0.20, 0.24), 16))
-		root_layer.add_child(panel)
-
-		var badge_text := "COMPLETE" if cleared else ("NEXT UP" if available and stage_id == unlocked else ("UNLOCKED" if available else "LOCKED"))
-		var badge_color := GOLD_COLOR if cleared else (Color(0.82, 0.92, 1.0) if available else Color(0.55, 0.57, 0.62))
-		var st := label("STAGE %d — %s" % [stage_id, badge_text], Vector2(14, 16), Vector2(size_value.x - 28.0, 20), 13, panel)
-		st.horizontal_alignment = HORIZONTAL_ALIGNMENT_CENTER
-		st.add_theme_color_override("font_color", badge_color)
-
-		var nm := label(str(stage["name"]), Vector2(12, 42), Vector2(size_value.x - 24.0, 56), 19, panel)
-		nm.horizontal_alignment = HORIZONTAL_ALIGNMENT_CENTER
-		nm.autowrap_mode = TextServer.AUTOWRAP_WORD_SMART
-
-		var desc := label(str(stage["subtitle"]), Vector2(16, 102), Vector2(size_value.x - 32.0, 46), 13, panel)
-		desc.horizontal_alignment = HORIZONTAL_ALIGNMENT_CENTER
-		desc.autowrap_mode = TextServer.AUTOWRAP_WORD_SMART
-		desc.add_theme_color_override("font_color", Color(0.78, 0.84, 0.92))
-
-		if available:
-			# Leads with who you're actually fighting (a recurring character
-			# like Dez or Nora, or a named stand-in for the stage's inner
-			# struggle) with the class/deck archetype underneath it.
-			var opponent := label("OPPONENT\n%s\n(%s)" % [str(stage.get("opponent_name", stage["class"])).to_upper(), str(stage["class"]).to_upper()], Vector2(16, 150), Vector2(size_value.x - 32.0, 52), 12, panel)
-			opponent.horizontal_alignment = HORIZONTAL_ALIGNMENT_CENTER
-			opponent.autowrap_mode = TextServer.AUTOWRAP_WORD_SMART
-			opponent.add_theme_color_override("font_color", class_color(str(stage["class"])))
-		else:
-			var lock_notice := label("🔒\nCLEAR THE PREVIOUS STAGE", Vector2(16, 150), Vector2(size_value.x - 32.0, 55), 13, panel)
-			lock_notice.horizontal_alignment = HORIZONTAL_ALIGNMENT_CENTER
-			lock_notice.add_theme_color_override("font_color", Color(0.6, 0.62, 0.68))
-
-		var reward_parts: Array[String] = []
-		if int(stage["gold"]) > 0: reward_parts.append("%d GOLD" % int(stage["gold"]))
-		if int(stage["packs"]) > 0: reward_parts.append("%d PACK%s" % [int(stage["packs"]), "" if int(stage["packs"]) == 1 else "S"])
-		var rw := label("REWARD\n%s" % (" + ".join(reward_parts) if not reward_parts.is_empty() else "—"), Vector2(16, 260), Vector2(size_value.x - 32.0, 46), 14, panel)
-		rw.horizontal_alignment = HORIZONTAL_ALIGNMENT_CENTER
-		rw.add_theme_color_override("font_color", GOLD_COLOR)
-
-		var play := button("REPLAY" if cleared else "BATTLE", Vector2(20, 336), Vector2(size_value.x - 40.0, 46), func(): show_story_stage_intro(stage), panel)
-		play.disabled = not available
-
-	var footer := Panel.new()
-	footer.position = Vector2(0, 615)
-	footer.size = Vector2(1280, 90)
-	footer.add_theme_stylebox_override("panel", StyleBoxEmpty.new())
-	root_layer.add_child(footer)
-	button("HOME", Vector2(40, 645), Vector2(180, 48), show_home)
-	button("ALL CHAPTERS", Vector2(230, 645), Vector2(180, 48), show_story_chapters)
-	button("REPLAY TRAINING", Vector2(1060, 645), Vector2(180, 48), show_first_day_intro)
+	if selected_class not in CLASSES:
+		show_story_chapters()
+		return
+	chapter = clampi(chapter,1,CHAPTER_META.size())
+	var cfg := ConfigFile.new()
+	cfg.load(SAVE_PATH)
+	var stages := stages_for_chapter(chapter)
+	var next := _jd_campaign_next(cfg)
+	var done := _jd_campaign_completed(cfg,stages)
+	_story_scene(chapter)
+	_jd_campaign_header("STORY MODE  /  "+selected_class.to_upper()+"  /  ACT %02d" % chapter,str(CHAPTER_META[chapter-1]["title"]),"ALL CHAPTERS",show_story_chapters)
+	var info := _jd_campaign_box(root_layer,Vector2(24,110),Vector2(1232,58),Color("3c4c61"),Color("101b2c"))
+	_jd_campaign_text(info,str(CHAPTER_META[chapter-1]["subtitle"]),Vector2(16,5),Vector2(800,48),19,JD_CAMPAIGN_MUTED)
+	_jd_campaign_text(info,"%d / %d encounters complete" % [done,stages.size()],Vector2(834,4),Vector2(380,29),16,JD_CAMPAIGN_INK,HORIZONTAL_ALIGNMENT_RIGHT)
+	_jd_campaign_progress(info,Vector2(954,41),260,done,stages.size(),JD_CAMPAIGN_GOLD)
+	# A spacious 3-by-2 route with the second row reversed, preserving the
+	# visual journey from encounter 01 through 06. The next step never relies on color alone.
+	var positions: Array[Vector2] = []
+	for i in range(stages.size()):
+		var column := i if i < 3 else 5-i
+		positions.append(Vector2(24+column*424,184 if i < 3 else 400))
+	for i in range(positions.size()-1):
+		var trail := Line2D.new()
+		trail.width = 4.0
+		trail.antialiased = true
+		var next_id := int(stages[i+1]["id"])
+		trail.default_color = JD_CAMPAIGN_GOLD if _jd_campaign_available(cfg,next_id) else Color("51647f")
+		root_layer.add_child(trail)
+		var a := positions[i]+Vector2(192,98)
+		var b := positions[i+1]+Vector2(192,98)
+		trail.add_point(a)
+		trail.add_point(b)
+	for i in range(stages.size()):
+		var stage: Dictionary = stages[i]
+		var id := int(stage["id"])
+		var available := _jd_campaign_available(cfg,id)
+		var cleared := _story_cleared(cfg,id)
+		var active := available and not cleared and int(next.get("id",0)) == id
+		var edge := JD_CAMPAIGN_GOLD if active else (Color("617893") if available else Color("34445b"))
+		var tile := _jd_campaign_box(root_layer,positions[i],Vector2(384,194),edge,Color("1b2c42") if active else Color("121e30"),11,2 if active else 1)
+		tile.name = "Encounter%d" % id
+		var badge := _jd_campaign_box(tile,Vector2(14,12),Vector2(68,66),edge,Color("263b54") if available else Color("1a2737"),9)
+		_jd_campaign_text(badge,"%02d" % id,Vector2(0,0),Vector2(68,66),28,JD_CAMPAIGN_GOLD if active else JD_CAMPAIGN_MUTED,HORIZONTAL_ALIGNMENT_CENTER)
+		var status := "COMPLETED" if cleared else ("NEXT ENCOUNTER" if active else ("AVAILABLE" if available else "LOCKED"))
+		_jd_campaign_text(tile,status,Vector2(94,10),Vector2(274,23),13,JD_CAMPAIGN_GOLD if active else JD_CAMPAIGN_MUTED)
+		_jd_campaign_text(tile,str(stage["name"]),Vector2(94,34),Vector2(274,61),18,JD_CAMPAIGN_INK)
+		_jd_campaign_strip(tile,Vector2(14,99),Vector2(356,1),Color("40516a"))
+		_jd_campaign_text(tile,"First-clear reward claimed" if cleared else _jd_campaign_reward(stage),Vector2(15,103),Vector2(354,30),16,JD_CAMPAIGN_MUTED if cleared or not available else JD_CAMPAIGN_GOLD)
+		var enter := _jd_campaign_button(tile,"REPLAY" if cleared else ("BEGIN ENCOUNTER" if available else "LOCKED"),Vector2(14,139),Vector2(356,45),show_story_stage_intro.bind(stage),active,16)
+		enter.name = "OpenEncounter"
+		enter.disabled = not available
+	var prev := _jd_campaign_button(root_layer,"PREVIOUS ACT",Vector2(24,644),Vector2(234,52),show_story_mode.bind(chapter-1),false,16)
+	prev.disabled = chapter <= 1
+	_jd_campaign_button(root_layer,"HOME",Vector2(520,644),Vector2(240,52),show_home,false,16)
+	var forward := _jd_campaign_button(root_layer,"NEXT ACT",Vector2(1022,644),Vector2(234,52),show_story_mode.bind(chapter+1),false,16)
+	var future := stages_for_chapter(chapter+1)
+	forward.disabled = future.is_empty()
+	if not future.is_empty(): forward.disabled = not _jd_campaign_available(cfg,int(future[0]["id"]))
 
 func show_story_stage_intro(stage: Dictionary) -> void:
-	# A short narrative beat before the fight itself, so a story stage reads
-	# as a chapter of a story rather than just another entry on a battle
-	# select list.
-	clear_screen(); add_background(0.82)
-	header("STAGE %d — %s" % [int(stage["id"]), str(stage["name"])], str(stage["subtitle"]))
-	currency_bar()
-
-	var stage_color := class_color(str(stage["class"]))
-
-	# Every stage names an opponent (a recurring person like Dez/Nora, or a
-	# stand-in like "Your Own Doubt"), but until now none of them had a face
-	# -- just a text line under the quote. Giving every stage a portrait,
-	# keyed off the class that actually drives its battle deck, makes each
-	# fight read as facing someone rather than reading a caption.
-	var portrait_frame := Panel.new()
-	portrait_frame.position = Vector2(90, 190)
-	portrait_frame.size = Vector2(130, 130)
-	portrait_frame.add_theme_stylebox_override("panel", style(stage_color, 26))
-	root_layer.add_child(portrait_frame)
-	var portrait := TextureRect.new()
-	portrait.texture = class_leader_texture(str(stage["class"]))
-	portrait.position = Vector2(8, 8)
-	portrait.size = Vector2(114, 114)
-	portrait.expand_mode = TextureRect.EXPAND_IGNORE_SIZE
-	portrait.stretch_mode = TextureRect.STRETCH_KEEP_ASPECT_COVERED
-	portrait.clip_contents = true
-	portrait_frame.add_child(portrait)
-	var portrait_caption := label(str(stage.get("opponent_name", stage["class"])).to_upper(), Vector2(85, 326), Vector2(140, 40), 13, root_layer)
-	portrait_caption.horizontal_alignment = HORIZONTAL_ALIGNMENT_CENTER
-	portrait_caption.autowrap_mode = TextServer.AUTOWRAP_WORD_SMART
-	portrait_caption.add_theme_color_override("font_color", stage_color)
-
-	var panel := Panel.new()
-	panel.position = Vector2(240, 190)
-	panel.size = Vector2(800, 380)
-	panel.add_theme_stylebox_override("panel", style(stage_color, 20))
-	root_layer.add_child(panel)
-
-	var quote_mark := label("“", Vector2(24, 8), Vector2(60, 60), 46, panel)
-	quote_mark.add_theme_color_override("font_color", stage_color)
-
-	var story_label := label(str(stage.get("story", "")), Vector2(70, 40), Vector2(660, 190), 20, panel)
-	story_label.autowrap_mode = TextServer.AUTOWRAP_WORD_SMART
-	story_label.vertical_alignment = VERTICAL_ALIGNMENT_CENTER
-
-	var opponent := label("YOUR OPPONENT: %s (%s)" % [str(stage.get("opponent_name", stage["class"])).to_upper(), str(stage["class"]).to_upper()], Vector2(40, 250), Vector2(720, 30), 16, panel)
-	opponent.horizontal_alignment = HORIZONTAL_ALIGNMENT_CENTER
-	opponent.add_theme_color_override("font_color", class_color(str(stage["class"])))
-
-	var reward_parts: Array[String] = []
-	if int(stage["gold"]) > 0: reward_parts.append("%d GOLD" % int(stage["gold"]))
-	if int(stage["packs"]) > 0: reward_parts.append("%d PACK%s" % [int(stage["packs"]), "" if int(stage["packs"]) == 1 else "S"])
-	var rw := label("REWARD: %s" % (" + ".join(reward_parts) if not reward_parts.is_empty() else "—"), Vector2(40, 285), Vector2(720, 30), 16, panel)
-	rw.horizontal_alignment = HORIZONTAL_ALIGNMENT_CENTER
-	rw.add_theme_color_override("font_color", GOLD_COLOR)
-
-	button("BEGIN BATTLE", Vector2(490, 335), Vector2(280, 56), func(): begin_story_stage(stage), panel)
-	button("BACK", Vector2(40, 335), Vector2(140, 56), func(): show_story_mode(int(stage.get("chapter", 1))), panel)
+	var chapter := int(stage.get("chapter", 1))
+	_story_scene(chapter)
+	var accent := class_color(selected_class).lightened(0.30)
+	_jd_market_panel(root_layer, Vector2(48, 20), Vector2(1184, 116), accent, 0.82)
+	_jd_market_panel(root_layer, Vector2(72, 142), Vector2(470, 316), accent, 0.55)
+	_jd_market_panel(root_layer, Vector2(738, 142), Vector2(470, 316), accent, 0.55)
+	_jd_market_text(root_layer, "VS", Vector2(550, 250), Vector2(180, 70), 44, accent, true)
+	_story_text("ACT %02d   /   ENCOUNTER %02d" % [chapter, int(stage["id"])], Vector2(64, 30), Vector2(1100, 30), 15)
+	_story_text(str(stage["name"]), Vector2(64, 66), Vector2(1150, 70), 39)
+	_story_portrait(selected_class, Vector2(90, 145), Vector2(430, 310))
+	# Opponent class art is not a portrait of the named story character.
+	# Only show dedicated character art when it actually exists.
+	var opponent := str(stage.get("opponent_name", stage["class"]))
+	var portrait_path := "res://assets/story/characters/%s.png" % opponent.to_lower().replace(" ", "_")
+	if ResourceLoader.exists(portrait_path):
+		var art := TextureRect.new()
+		art.texture = load(portrait_path)
+		art.expand_mode = TextureRect.EXPAND_IGNORE_SIZE
+		art.stretch_mode = TextureRect.STRETCH_KEEP_ASPECT_CENTERED
+		art.position = Vector2(760, 145)
+		art.size = Vector2(430, 310)
+		art.mouse_filter = Control.MOUSE_FILTER_IGNORE
+		root_layer.add_child(art)
+	_story_text(opponent, Vector2(780, 400), Vector2(410, 50), 22).horizontal_alignment = HORIZONTAL_ALIGNMENT_RIGHT
+	var bar := ColorRect.new()
+	bar.position = Vector2(0, 470)
+	bar.size = Vector2(1280, 250)
+	bar.color = Color(0.025, 0.025, 0.03, 0.97)
+	root_layer.add_child(bar)
+	_story_text("NARRATOR", Vector2(72, 482), Vector2(900, 30), 15)
+	var narrative := RichTextLabel.new()
+	narrative.position = Vector2(72, 520)
+	narrative.size = Vector2(1136, 108)
+	narrative.add_theme_font_size_override("normal_font_size", ui_font_size(22))
+	narrative.text = str(stage.get("story", ""))
+	root_layer.add_child(narrative)
+	narrative.visible_ratio = 0.0
+	var reveal := narrative.create_tween()
+	reveal.tween_property(narrative, "visible_ratio", 1.0, clampf(float(narrative.text.length()) / 65.0, 0.5, 6.0))
+	_story_button("Back", Vector2(72, 652), Vector2(150, 48), func(): show_story_mode(chapter))
+	_story_button("Reveal text", Vector2(460, 652), Vector2(220, 48), func():
+		if reveal.is_running(): reveal.kill()
+		narrative.visible_ratio = 1.0)
+	_story_button("Begin battle", Vector2(930, 652), Vector2(278, 48), func(): begin_story_stage(stage))
 	play_story_voice(stage)
 
 func begin_story_stage(stage: Dictionary) -> void:
@@ -5850,7 +5696,9 @@ func begin_story_stage(stage: Dictionary) -> void:
 	# sharing a class) don't all field the exact same 40-card list — see
 	# build_story_opponent_deck in main.gd.
 	battle_cfg.set_value("battle","story_stage_id",stage_id)
-	battle_cfg.save(NetworkManager.scoped_state_path("battle_setup"))
+	if battle_cfg.save(NetworkManager.scoped_state_path("battle_setup")) != OK:
+		_vs_launch_error("Could not save the battle setup.")
+		return
 	ensure_home_music()
 	await _show_battle_intro(your_class, opponent_class)
 
@@ -5861,7 +5709,7 @@ func show_recovery_road() -> void:
 		var p := Panel.new(); p.position=Vector2(90+i*230,200); p.size=Vector2(205,350); p.add_theme_stylebox_override("panel",style(class_color(str(ch["class"])),14)); root_layer.add_child(p)
 		label(str(ch["stars"]),Vector2(10,18),Vector2(185,35),20,p).horizontal_alignment=HORIZONTAL_ALIGNMENT_CENTER
 		var n := label(str(ch["name"]),Vector2(16,70),Vector2(173,70),22,p); n.horizontal_alignment=HORIZONTAL_ALIGNMENT_CENTER
-		label("Overpowered %s deck\n\nVictory reward\n%d GOLD" % [str(ch["class"]),int(ch["reward"])],Vector2(15,155),Vector2(175,110),16,p).horizontal_alignment=HORIZONTAL_ALIGNMENT_CENTER
+		label("%s deck\nVictory reward: %d gold" % [str(ch["class"]),int(ch["reward"])],Vector2(15,155),Vector2(175,110),15,p).horizontal_alignment=HORIZONTAL_ALIGNMENT_CENTER
 		button("CHALLENGE",Vector2(26,285),Vector2(153,45),func(): begin_challenge(ch),p)
 	status_label = label("Winning a Recovery Road battle awards the listed gold. Recovery Master also grants a 500-gold first-clear bonus.",Vector2(250,600),Vector2(780,55),17)
 	status_label.horizontal_alignment=HORIZONTAL_ALIGNMENT_CENTER
@@ -5974,31 +5822,100 @@ func _do_launch_trial_battle(opponent_class: String, tier: int, chosen_idx: int)
 	battle_cfg.set_value("battle", "opponent_class", opponent_class)
 	battle_cfg.set_value("battle", "opponent_deck_mode", "prebuilt")
 	battle_cfg.set_value("battle", "trial_tier", tier)
-	battle_cfg.save(NetworkManager.scoped_state_path("battle_setup"))
+	if battle_cfg.save(NetworkManager.scoped_state_path("battle_setup")) != OK:
+		_vs_launch_error("Could not save the battle setup.")
+		return
 	ensure_home_music()
 	await _show_battle_intro(your_class, opponent_class)
 
+func _jd_market_panel(parent: Control, pos: Vector2, dimensions: Vector2, accent: Color, opacity: float = 0.94) -> Panel:
+	var p := Panel.new()
+	p.position = pos
+	p.size = dimensions
+	p.mouse_filter = Control.MOUSE_FILTER_IGNORE
+	var skin := StyleBoxFlat.new()
+	skin.bg_color = Color(0.035, 0.055, 0.10, opacity)
+	skin.border_color = accent
+	skin.set_border_width_all(1)
+	skin.set_corner_radius_all(12)
+	skin.shadow_color = Color(0, 0, 0, 0.55)
+	skin.shadow_size = 8
+	p.add_theme_stylebox_override("panel", skin)
+	parent.add_child(p)
+	return p
+
+func _jd_market_text(parent: Control, value: String, pos: Vector2, dimensions: Vector2, px: int, ink: Color, centered: bool = false) -> Label:
+	var l := label(value, pos, dimensions, px, parent)
+	l.add_theme_color_override("font_color", ink)
+	l.mouse_filter = Control.MOUSE_FILTER_IGNORE
+	if centered: l.horizontal_alignment = HORIZONTAL_ALIGNMENT_CENTER
+	return l
+
+func _jd_market_button(parent: Control, value: String, pos: Vector2, dimensions: Vector2, callback: Callable, accent: Color, px: int = 18) -> Button:
+	var b := button(value, pos, dimensions, callback, parent)
+	b.add_theme_font_size_override("font_size", ui_font_size(px))
+	for state in ["normal", "hover", "pressed", "disabled"]:
+		var skin := StyleBoxFlat.new()
+		skin.bg_color = accent.darkened(0.78) if state == "normal" else accent.darkened(0.52)
+		if state == "pressed": skin.bg_color = accent.darkened(0.68)
+		if state == "disabled": skin.bg_color = Color(0.07, 0.08, 0.11)
+		skin.border_color = accent if state != "disabled" else Color(0.27, 0.29, 0.33)
+		skin.set_border_width_all(1)
+		skin.set_corner_radius_all(8)
+		b.add_theme_stylebox_override(state, skin)
+	b.add_theme_color_override("font_color", Color.WHITE)
+	b.add_theme_color_override("font_hover_color", Color.WHITE)
+	b.add_theme_color_override("font_disabled_color", Color(0.64, 0.66, 0.70))
+	return b
+
+func _jd_market_progress(parent: Control, pos: Vector2, dimensions: Vector2, value: float, accent: Color) -> void:
+	var track := ColorRect.new()
+	track.position = pos
+	track.size = dimensions
+	track.color = Color(0.16, 0.19, 0.25)
+	track.mouse_filter = Control.MOUSE_FILTER_IGNORE
+	parent.add_child(track)
+	var fill := ColorRect.new()
+	fill.size = Vector2(dimensions.x * clampf(value, 0.0, 1.0), dimensions.y)
+	fill.color = accent
+	fill.mouse_filter = Control.MOUSE_FILTER_IGNORE
+	track.add_child(fill)
+
 func show_store() -> void:
-	clear_screen(); add_background(0.72); header("JOURNEY'S DAWN STORE","Buy packs with earned Gold or securely through Google Play"); currency_bar()
-	var p := Panel.new(); p.position=Vector2(90,145); p.size=Vector2(1100,440); p.add_theme_stylebox_override("panel",style(Color(0.72,0.46,0.95),18)); root_layer.add_child(p)
-	label("BOOSTER PACKS",Vector2(25,18),Vector2(1050,45),32,p).horizontal_alignment=HORIZONTAL_ALIGNMENT_CENTER
-	label("Every pack contains 7 cards • Duplicate protection • Signature Platinum guaranteed by pack 80",Vector2(70,62),Vector2(960,35),17,p).horizontal_alignment=HORIZONTAL_ALIGNMENT_CENTER
+	clear_screen()
+	add_background(0.48)
+	var gold := Color(0.94, 0.76, 0.40)
+	var muted := Color(0.70, 0.78, 0.89)
+	_jd_market_text(root_layer, "JOURNEY'S DAWN  /  MARKETPLACE", Vector2(40, 20), Vector2(800, 26), 16, gold)
+	_jd_market_text(root_layer, "Booster vault", Vector2(40, 49), Vector2(700, 58), 35, Color.WHITE)
+	_jd_market_button(root_layer, "HOME", Vector2(1100, 25), Vector2(140, 46), show_home, gold)
+	_jd_market_text(root_layer, "GOLD %d     VIALS %d     PACKS %d" % [gold_balance, dust_balance, pack_inventory], Vector2(760, 83), Vector2(480, 30), 17, gold, true)
+	_jd_market_text(root_layer, "7 cards per pack  /  Duplicate protection", Vector2(42, 108), Vector2(690, 30), 17, muted)
+	var counts := [5, 5, 15, 40, 80]
+	var ids := ["", "wf_sober_packs_5", "wf_sober_packs_15", "wf_sober_packs_40", "wf_sober_packs_80"]
+	var prices := ["200 GOLD", "$2.99", "$7.99", "$19.99", "$39.99"]
 	for i in range(5):
-		var display_pack := build_pack_visual(Vector2(82 + i * 210, 104), Vector2(96, 132), p)
-		display_pack.mouse_filter = Control.MOUSE_FILTER_IGNORE
-	button("5 PACKS\n200 GOLD",Vector2(35,244),Vector2(190,64),buy_gold,p)
-	button("5 PACKS\n%s" % BillingManager.formatted_price("wf_sober_packs_5", "$2.99"),Vector2(245,244),Vector2(190,64),func(): buy_cash("wf_sober_packs_5"),p)
-	button("15 PACKS\n%s" % BillingManager.formatted_price("wf_sober_packs_15", "$7.99"),Vector2(455,244),Vector2(190,64),func(): buy_cash("wf_sober_packs_15"),p)
-	button("40 PACKS\n%s" % BillingManager.formatted_price("wf_sober_packs_40", "$19.99"),Vector2(665,244),Vector2(190,64),func(): buy_cash("wf_sober_packs_40"),p)
-	button("80 PACKS\n%s" % BillingManager.formatted_price("wf_sober_packs_80", "$39.99"),Vector2(875,244),Vector2(190,64),func(): buy_cash("wf_sober_packs_80"),p)
-	button("OPEN OWNED PACKS",Vector2(185,320),Vector2(280,58),show_pack_opening,p)
-	button("BUILD A DECK",Vector2(485,320),Vector2(220,58),show_deck_builder,p)
-	button("SLEEVES",Vector2(725,320),Vector2(100,58),show_sleeves,p)
-	button("CHECK PURCHASES",Vector2(835,320),Vector2(165,58),BillingManager.restore_pending_purchases,p)
-	button("PULL ODDS",Vector2(1010,320),Vector2(65,58),func(): show_pack_odds(show_store),p)
-	var billing_text := "Google Play Billing connected" if BillingManager.is_available() else "Cash purchases activate in an installed Google Play test/release build"
-	label(billing_text,Vector2(150,392),Vector2(800,34),16,p).horizontal_alignment=HORIZONTAL_ALIGNMENT_CENTER
-	status_label = label("Next guaranteed Signature Platinum: %d packs" % (80-platinum_pity),Vector2(300,610),Vector2(680,44),20); status_label.horizontal_alignment=HORIZONTAL_ALIGNMENT_CENTER
+		var accent := gold if i == 0 or i == 4 else Color(0.40, 0.59, 0.88)
+		var tile := _jd_market_panel(root_layer, Vector2(40 + i * 242, 150), Vector2(232, 342), accent)
+		_jd_market_text(tile, "EARNED GOLD" if i == 0 else "BOOSTER BUNDLE", Vector2(8, 10), Vector2(216, 25), 14, accent, true)
+		var pack := build_pack_visual(Vector2(57, 44), Vector2(118, 164), tile)
+		pack.mouse_filter = Control.MOUSE_FILTER_IGNORE
+		_jd_market_text(tile, "%d PACKS" % counts[i], Vector2(8, 218), Vector2(216, 42), 27, Color.WHITE, true)
+		var product_id := str(ids[i])
+		var price := str(prices[i]) if i == 0 else BillingManager.formatted_price(product_id, str(prices[i]))
+		var action: Callable = buy_gold
+		if i != 0:
+			action = func(): buy_cash(product_id)
+		_jd_market_button(tile, price, Vector2(14, 276), Vector2(204, 48), action, accent, 19)
+	var progress := _jd_market_panel(root_layer, Vector2(40, 510), Vector2(1200, 88), gold)
+	status_label = _jd_market_text(progress, "Signature Platinum guarantee  /  %d packs remaining" % maxi(0, 80 - platinum_pity), Vector2(20, 10), Vector2(1160, 32), 20, gold)
+	_jd_market_progress(progress, Vector2(20, 55), Vector2(1160, 12), float(platinum_pity) / 80.0, gold)
+	_jd_market_button(root_layer, "OPEN PACKS (%d)" % pack_inventory, Vector2(40, 614), Vector2(260, 48), show_pack_opening, gold)
+	_jd_market_button(root_layer, "BUILD A DECK", Vector2(312, 614), Vector2(210, 48), show_deck_builder, gold)
+	_jd_market_button(root_layer, "SLEEVES", Vector2(534, 614), Vector2(150, 48), show_sleeves, gold)
+	_jd_market_button(root_layer, "CHECK PURCHASES", Vector2(696, 614), Vector2(280, 48), BillingManager.restore_pending_purchases, gold)
+	_jd_market_button(root_layer, "PULL ODDS", Vector2(988, 614), Vector2(252, 48), func(): show_pack_odds(show_store), gold)
+	_jd_market_text(root_layer, "Google Play Billing connected" if BillingManager.is_available() else "Cash purchases activate in an installed Google Play test/release build", Vector2(40, 675), Vector2(1200, 30), 15, muted, true)
 
 func buy_gold() -> void:
 	if gold_balance < 200:
@@ -6226,8 +6143,14 @@ func show_pack_opening() -> void:
 	tap_catcher.mouse_default_cursor_shape = Control.CURSOR_POINTING_HAND
 	tap_catcher.tooltip_text = "Tap to open this pack"
 	tap_catcher.pressed.connect(func(): _begin_pack_open(pack_visual, tap_catcher))
+	tap_catcher.gui_input.connect(func(event: InputEvent):
+		if tap_catcher.disabled:
+			return
+		if (event is InputEventScreenDrag and absf(event.relative.x) > 4.0) or (event is InputEventMouseMotion and Input.is_mouse_button_pressed(MOUSE_BUTTON_LEFT) and absf(event.relative.x) > 4.0):
+			_begin_pack_open(pack_visual, tap_catcher)
+	)
 	pack_visual.add_child(tap_catcher)
-	label("TAP THE PACK TO OPEN IT", Vector2(390, 545), Vector2(500, 30), 17).horizontal_alignment = HORIZONTAL_ALIGNMENT_CENTER
+	label("SWIPE OR TAP THE PACK TO OPEN IT", Vector2(390, 545), Vector2(500, 30), 17).horizontal_alignment = HORIZONTAL_ALIGNMENT_CENTER
 	label("Signature Platinum pity: %d / 80 packs" % platinum_pity,Vector2(310,580),Vector2(660,30),16).horizontal_alignment=HORIZONTAL_ALIGNMENT_CENTER
 	button("VIEW PULL ODDS", Vector2(1055, 172), Vector2(170, 40), func(): show_pack_odds(show_pack_opening))
 
@@ -6254,11 +6177,10 @@ func _begin_pack_open(pack_visual: Panel, tap_catcher: Button) -> void:
 	# A short anticipation beat before the results screen cuts in — the pack
 	# shakes, glows, and tears rather than the tap instantly jumping straight
 	# to a list of cards, so opening a pack feels like an event.
-	if pack_inventory <= 0 or not is_instance_valid(pack_visual):
+	if pack_inventory <= 0 or not is_instance_valid(pack_visual) or tap_catcher.disabled:
 		return
 	tap_catcher.disabled = true
-	play_pack_sfx("play")
-	play_pack_sfx("pack_rumble", -4.0)
+	_jd_reveal_sound("pack_rumble", -4.0)
 	var origin_rotation := pack_visual.rotation
 	var origin_position := pack_visual.position
 	var origin_scale := pack_visual.scale
@@ -6286,8 +6208,7 @@ func _begin_pack_open(pack_visual: Panel, tap_catcher: Button) -> void:
 	flash.mouse_filter = Control.MOUSE_FILTER_IGNORE
 	flash.z_index = 500
 	root_layer.add_child(flash)
-	play_pack_sfx("pack_tear")
-	play_pack_sfx("draw", -6.0)
+	_jd_reveal_sound("pack_tear")
 	# A generic gold energy burst at the tear point itself -- the actual
 	# pull rarity isn't rolled until open_pack() runs after this animation,
 	# so this is deliberately not rarity-colored, just a dramatic accent
@@ -6517,11 +6438,11 @@ func _animate_bulk_intro(title_lbl: Label, sub_lbl: Label, pills: Array,
 
 	# Fanfare + sparkles for high-rarity hauls.
 	if platinum_count > 0:
-		play_pack_sfx("platinum_fanfare")
+		play_pack_sfx("platinum")
 		spawn_reward_sparkles(Vector2(640, 340), 32, [GOLD_COLOR, Color(1, 1, 1)], 170.0)
 		await get_tree().create_timer(0.28).timeout
 	elif leg_count > 0:
-		play_pack_sfx("legendary_fanfare", -3.0)
+		play_pack_sfx("evolve_cinematic", -3.0)
 		spawn_reward_sparkles(Vector2(640, 340), 18, [card_rarity_color("Legendary"), Color(1, 1, 1)], 130.0)
 		await get_tree().create_timer(0.20).timeout
 
@@ -6880,9 +6801,9 @@ func show_bulk_pack_results(pulled: Array, pack_count: int, platinum_count: int)
 		if BULK_RARITY_ORDER.find(str(cd.get("rarity", "Bronze"))) < BULK_RARITY_ORDER.find(best_rarity):
 			best_rarity = str(cd.get("rarity", "Bronze"))
 	if platinum_count > 0:
-		play_pack_sfx("platinum_fanfare")
+		play_pack_sfx("platinum")
 	elif best_rarity == "Legendary":
-		play_pack_sfx("legendary_fanfare", -2.0)
+		play_pack_sfx("evolve_cinematic", -2.0)
 	else:
 		play_pack_sfx(str(PACK_REVEAL_SFX.get(best_rarity, "draw")))
 	_stagger_fade_in_grid(grid)
@@ -6902,9 +6823,56 @@ func _stagger_fade_in_grid(grid: GridContainer) -> void:
 const PACK_REVEAL_SFX := {"Bronze": "draw", "Silver": "draw", "Gold": "evolve", "Epic": "evolve_new", "Legendary": "evolve_cinematic", "Platinum": "platinum"}
 const PACK_REVEAL_TITLE := {"Epic": "EPIC PULL!", "Legendary": "LEGENDARY PULL!", "Platinum": "SIGNATURE PLATINUM!", "Shiny": "✦  SHINY PULL!  ✦"}
 
+var _jd_reveal_player: AudioStreamPlayer
+
+func _jd_reveal_sound(sound_name: String, volume_db: float = 0.0) -> void:
+	if not is_instance_valid(_jd_reveal_player):
+		_jd_reveal_player = AudioStreamPlayer.new()
+		root_layer.add_child(_jd_reveal_player)
+	_jd_reveal_player.stop()
+	var path := "res://assets/audio/%s.wav" % sound_name
+	if not ResourceLoader.exists(path):
+		return
+	_jd_reveal_player.stream = load(path)
+	_jd_reveal_player.volume_db = volume_db
+	_jd_reveal_player.play()
+
 func _animate_pack_reveal(pulled: Array, backs: Array, platinum_hit: bool) -> void:
-	for i in range(pulled.size()):
-		await get_tree().create_timer(0.30).timeout
+	var screen := root_layer
+	var pending: Array[int] = []
+	var seen: Dictionary = {}
+	var hint := label("TAP OR DRAG ACROSS CARDS TO REVEAL", Vector2(300, 145), Vector2(680, 30), 16)
+	hint.horizontal_alignment = HORIZONTAL_ALIGNMENT_CENTER
+	var reveal_all := button("REVEAL ALL", Vector2(535, 615), Vector2(210, 44), func():
+		for j in range(backs.size()):
+			if not seen.has(j):
+				seen[j] = true
+				pending.append(j)
+	)
+	for j in range(backs.size()):
+		var slot := backs[j] as Panel
+		var hit := Button.new()
+		hit.flat = true
+		hit.size = slot.size
+		slot.add_child(hit)
+		var enqueue := func():
+			if not seen.has(j):
+				seen[j] = true
+				pending.append(j)
+		hit.button_down.connect(enqueue)
+		hit.mouse_entered.connect(func():
+			if Input.is_mouse_button_pressed(MOUSE_BUTTON_LEFT):
+				enqueue.call()
+		)
+	var completed := 0
+	while completed < pulled.size():
+		if not is_instance_valid(screen) or root_layer != screen:
+			return
+		if pending.is_empty():
+			await get_tree().process_frame
+			continue
+		var i: int = pending.pop_front()
+		completed += 1
 		if i >= backs.size() or not is_instance_valid(backs[i]):
 			continue
 		var back: Panel = backs[i]
@@ -6917,11 +6885,13 @@ func _animate_pack_reveal(pulled: Array, backs: Array, platinum_hit: bool) -> vo
 		pre_flip.tween_property(back, "scale:y", 1.0, 0.05).set_trans(Tween.TRANS_SINE)
 		pre_flip.tween_property(back, "rotation", 0.03, 0.05)
 		await pre_flip.finished
-		play_pack_sfx("card_flip_whoosh", -3.0)
+		if not is_instance_valid(back) or root_layer != screen:
+			return
+		_jd_reveal_sound("card_flip_whoosh", -5.0)
 		var flip_out := create_tween().set_parallel(true)
-		flip_out.tween_property(back, "scale:x", 0.0, 0.14).set_trans(Tween.TRANS_QUAD).set_ease(Tween.EASE_IN)
-		flip_out.tween_property(back, "scale:y", 1.0, 0.14).set_trans(Tween.TRANS_QUAD).set_ease(Tween.EASE_IN)
-		flip_out.tween_property(back, "rotation", 0.0, 0.14)
+		flip_out.tween_property(back, "scale:x", 0.0, 0.24).set_trans(Tween.TRANS_QUAD).set_ease(Tween.EASE_IN)
+		flip_out.tween_property(back, "scale:y", 1.0, 0.24).set_trans(Tween.TRANS_QUAD).set_ease(Tween.EASE_IN)
+		flip_out.tween_property(back, "rotation", 0.0, 0.24)
 		await flip_out.finished
 		if not is_instance_valid(back):
 			continue
@@ -6931,23 +6901,42 @@ func _animate_pack_reveal(pulled: Array, backs: Array, platinum_hit: bool) -> vo
 			continue
 		var cd: Dictionary = pulled[i]
 		var rarity := str(cd.get("rarity", "Bronze"))
+		if rarity == "Signature Platinum":
+			rarity = "Platinum"
 		var is_shiny_pull := bool(cd.get("is_shiny", false))
-		play_pack_sfx(str(PACK_REVEAL_SFX.get(rarity, "draw")))
 		pack_rarity_burst(pos + size_value / 2.0, "Shiny" if is_shiny_pull else rarity)
 		var real := _pack_shared_card(cd, pos, size_value + Vector2(0, 24), true, true)
 		real.pivot_offset = size_value / 2.0
 		real.scale.x = 0.0
 		parent.add_child(real)
+		var cue := str(PACK_REVEAL_SFX.get(rarity, "draw"))
+		if rarity == "Platinum":
+			cue = "platinum_fanfare"
+		elif rarity == "Legendary":
+			cue = "legendary_fanfare"
+		_jd_reveal_sound(cue)
 		# A quick squash-on-landing after the flip settles -- selling actual
 		# card weight instead of the flip stopping dead the instant it hits
 		# full width.
 		var flip_in := create_tween()
-		flip_in.tween_property(real, "scale:x", 1.0, 0.22).set_trans(Tween.TRANS_QUAD).set_ease(Tween.EASE_OUT)
+		flip_in.tween_property(real, "scale:x", 1.0, 0.34).set_trans(Tween.TRANS_QUAD).set_ease(Tween.EASE_OUT)
+		await flip_in.finished
+		if root_layer != screen:
+			return
+		if not is_instance_valid(real):
+			return
 		if rarity in ["Epic", "Legendary", "Platinum"] or is_shiny_pull:
-			await flip_in.finished
 			if not is_instance_valid(real):
 				continue
 			await _spotlight_reveal(real, "Shiny" if is_shiny_pull else rarity)
+		await get_tree().create_timer(0.35).timeout
+		while is_instance_valid(_jd_reveal_player) and _jd_reveal_player.playing and root_layer == screen:
+			await get_tree().process_frame
+
+	if is_instance_valid(reveal_all):
+		reveal_all.queue_free()
+	if is_instance_valid(hint):
+		hint.queue_free()
 
 func _spotlight_reveal(real: Panel, rarity: String) -> void:
 	# The single biggest lever for "feeling rewarded": Epic/Legendary/Platinum
@@ -7014,15 +7003,7 @@ func _spotlight_reveal(real: Panel, rarity: String) -> void:
 	title.z_index = 330
 	root_layer.add_child(title)
 
-	# Sound design here is layered, not a single swapped cue: the base
-	# rarity sound already played back in _animate_pack_reveal, and the top
-	# two tiers get a distinct orchestral fanfare stacked on top of it right
-	# as the card rises, so a Legendary/Platinum pull is audibly bigger than
-	# just "a louder version of the same blip".
-	if rarity == "Legendary" or rarity == "Shiny":
-		play_pack_sfx("legendary_fanfare", -2.0)
-	elif rarity == "Platinum":
-		play_pack_sfx("platinum_fanfare")
+	# Premium cue already played at the card reveal.
 
 	if rays != null:
 		var rays_fade_in := create_tween()
@@ -7061,7 +7042,7 @@ func _spotlight_reveal(real: Panel, rarity: String) -> void:
 	pop.tween_property(real, "scale", target_scale * 1.07, 0.11).set_trans(Tween.TRANS_QUAD).set_ease(Tween.EASE_OUT)
 	pop.tween_property(real, "scale", target_scale, 0.13).set_trans(Tween.TRANS_QUAD).set_ease(Tween.EASE_IN)
 	await pop.finished
-	await get_tree().create_timer(0.55 if rarity == "Platinum" else 0.4).timeout
+	await get_tree().create_timer(1.35 if rarity == "Platinum" else 0.85).timeout
 
 	if not is_instance_valid(real) or not is_instance_valid(origin_parent):
 		dimmer.queue_free()
@@ -7112,8 +7093,6 @@ func _pack_shared_card(cd: Dictionary, pos: Vector2, size_value: Vector2, previe
 	wrapper.custom_minimum_size = size_value
 	wrapper.add_theme_stylebox_override("panel", StyleBoxEmpty.new())
 	wrapper.mouse_filter = Control.MOUSE_FILTER_IGNORE
-	if str(cd.get("rarity", "")) in ["Platinum", "Signature Platinum", "Legendary"]:
-		return card_panel(cd, pos, size_value, previewable)
 	var view := CardView.new()
 	view.display_mode = CardView.DisplayMode.PREVIEW
 	var display_data: Dictionary = cd.duplicate(true)
@@ -7124,7 +7103,7 @@ func _pack_shared_card(cd: Dictionary, pos: Vector2, size_value: Vector2, previe
 	view.setup(display_data, -1)
 	var dup: Dictionary = cd.get("_dup_info", {})
 	var duplicate_pull: bool = previewable and bool(dup.get("is_duplicate", false))
-	var badge_height: float = 24.0 if previewable else 0.0
+	var badge_height: float = 24.0 if exact_face or duplicate_pull else 0.0
 	var factor: float = minf(size_value.x / view.size.x, (size_value.y - badge_height) / view.size.y)
 	view.scale = Vector2(size_value.x / view.size.x, (size_value.y - badge_height) / view.size.y) if exact_face else Vector2.ONE * factor
 	# Slot coordinates describe the top-left, not the scaled center.
@@ -7150,6 +7129,7 @@ func _pack_shared_card(cd: Dictionary, pos: Vector2, size_value: Vector2, previe
 	return wrapper
 
 func card_panel(cd: Dictionary, pos: Vector2, size_value: Vector2, previewable := true) -> Panel:
+	cd = CardView.normalize_card(cd)
 	var p := Panel.new()
 	p.position = pos
 	p.size = size_value
@@ -7158,7 +7138,7 @@ func card_panel(cd: Dictionary, pos: Vector2, size_value: Vector2, previewable :
 
 	var rarity := str(cd.get("rarity", "Bronze"))
 	if rarity in ["Platinum", "Signature Platinum", "Legendary"]:
-		CardView.premium_face(p, cd, size_value, CardArt.resolve(cd))
+		CardView.premium_slot_face(p, cd, size_value, CardArt.resolve(cd))
 		var dup: Dictionary = cd.get("_dup_info", {})
 		if bool(dup.get("is_duplicate", false)):
 			CardView.premium_text(p, "DUPLICATE +%d VIALS" % int(dup.get("vials", 0)), Rect2(0, size_value.y * 0.82, size_value.x, size_value.y * 0.08), 10)
@@ -7289,6 +7269,7 @@ func card_panel(cd: Dictionary, pos: Vector2, size_value: Vector2, previewable :
 	art.stretch_mode = TextureRect.STRETCH_KEEP_ASPECT_COVERED
 	art.mouse_filter = Control.MOUSE_FILTER_IGNORE
 	art_frame.add_child(art)
+	CardView.apply_rarity_foil(art, rarity)
 
 	# Diagonal glass sheen — anchored to match the art rect exactly.
 	var sheen := GradientTexture2D.new()
@@ -7886,6 +7867,7 @@ func show_deck_preview() -> void:
 	button("EDIT THIS DECK", Vector2(264, 656), Vector2(220, 48), show_deck_builder)
 
 func show_deck_builder() -> void:
+	if editing_deck_slot_idx >= deck_slots.size(): editing_deck_slot_idx = -1
 	clear_screen()
 
 	# Full-screen dark background — no battle UI visible behind it
@@ -7894,6 +7876,23 @@ func show_deck_builder() -> void:
 	bg.color = Color(0.030, 0.035, 0.058, 1.0)
 	bg.mouse_filter = Control.MOUSE_FILTER_IGNORE
 	root_layer.add_child(bg)
+	# A subtle radial atmosphere behind the actual workspace, no external assets.
+	var atmosphere := TextureRect.new()
+	var gradient := Gradient.new()
+	gradient.colors = PackedColorArray([Color("293447"), Color("0d1625"), Color("050810")])
+	gradient.offsets = PackedFloat32Array([0.0, 0.48, 1.0])
+	var lighting := GradientTexture2D.new()
+	lighting.gradient = gradient
+	lighting.width = 1024
+	lighting.height = 576
+	lighting.fill = GradientTexture2D.FILL_RADIAL
+	lighting.fill_from = Vector2(0.48, 0.32)
+	lighting.fill_to = Vector2(1.0, 0.95)
+	atmosphere.texture = lighting
+	atmosphere.expand_mode = TextureRect.EXPAND_IGNORE_SIZE
+	atmosphere.set_anchors_and_offsets_preset(Control.PRESET_FULL_RECT)
+	atmosphere.mouse_filter = Control.MOUSE_FILTER_IGNORE
+	root_layer.add_child(atmosphere)
 
 	if selected_class == "":
 		var prompt_vb := VBoxContainer.new()
@@ -7918,36 +7917,45 @@ func show_deck_builder() -> void:
 	# Root layout: vertical stack
 	var root_vbox := VBoxContainer.new()
 	root_vbox.set_anchors_and_offsets_preset(Control.PRESET_FULL_RECT)
-	root_vbox.add_theme_constant_override("separation", 0)
+	root_vbox.add_theme_constant_override("separation", 8)
+	root_vbox.offset_top = 8
+	root_vbox.offset_left = 12
+	root_vbox.offset_right = -12
+	root_vbox.offset_bottom = -8
+	root_vbox.clip_contents = true
 	root_layer.add_child(root_vbox)
 
 	_build_db_header(root_vbox)
 
 	var content := HBoxContainer.new()
 	content.size_flags_vertical = Control.SIZE_FILL | Control.SIZE_EXPAND
-	content.add_theme_constant_override("separation", 0)
+	content.add_theme_constant_override("separation", 8)
+	content.clip_contents = true
 	root_vbox.add_child(content)
 
 	_build_db_filter_column(content)
 	_build_db_card_grid(content)
 	_build_db_deck_panel(content)
+	_db_sidebar_states(root_vbox)
 
 func _build_db_header(parent: Control) -> void:
 	var hp := Panel.new()
-	hp.custom_minimum_size = Vector2(0, 72)
+	hp.custom_minimum_size = Vector2(0, 60)
 	hp.size_flags_horizontal = Control.SIZE_FILL
 	var hs := StyleBoxFlat.new()
-	hs.bg_color = Color(0.018, 0.022, 0.040, 1.0)
-	hs.border_color = Color(0.22, 0.17, 0.07)
+	hs.bg_color = Color("0b111e")
+	hs.border_color = Color("ad8750")
 	hs.set_border_width_all(0); hs.border_width_bottom = 2
+	hs.shadow_color = Color(0, 0, 0, 0.55)
+	hs.shadow_size = 6
 	hp.add_theme_stylebox_override("panel", hs)
 	parent.add_child(hp)
 
 	var back := Button.new()
 	back.text = "BACK"
-	back.position = Vector2(12, 16); back.size = Vector2(110, 40)
+	back.position = Vector2(12, 10); back.size = Vector2(100, 38)
 	back.add_theme_font_size_override("font_size", 14)
-	back.add_theme_stylebox_override("normal", style(Color(0.55, 0.45, 0.22), 8))
+	back.add_theme_stylebox_override("normal", _db_sidebar_chip(Color("c3a36b")))
 	back.add_theme_stylebox_override("hover", style(GOLD_COLOR, 8))
 	back.pressed.connect(func():
 		save_profile()
@@ -7957,29 +7965,35 @@ func _build_db_header(parent: Control) -> void:
 
 	var title := Label.new()
 	title.text = "DECK BUILDER"
-	title.add_theme_font_size_override("font_size", 24)
-	title.add_theme_color_override("font_color", GOLD_COLOR)
-	title.position = Vector2(138, 8); title.size = Vector2(300, 32)
+	title.add_theme_font_size_override("font_size", 26)
+	title.add_theme_color_override("font_color", Color("f5d79a"))
+	title.add_theme_color_override("font_shadow_color", Color("49351d"))
+	title.add_theme_constant_override("shadow_offset_y", 2)
+	title.position = Vector2(128, 3); title.size = Vector2(300, 30)
 	hp.add_child(title)
 
 	var deck_name := "Select a deck slot"
 	if editing_deck_slot_idx >= 0 and editing_deck_slot_idx < deck_slots.size():
 		deck_name = str(deck_slots[editing_deck_slot_idx].get("name", "Deck %d" % (editing_deck_slot_idx + 1)))
 	var sub := Label.new()
-	sub.text = "%s  |  40 cards  |  Class + Neutral  |  Copy limits apply" % deck_name
+	sub.text = "%s  ·  40 cards  ·  Class + Neutral" % deck_name
+	sub.clip_text = true
 	sub.add_theme_font_size_override("font_size", 12)
 	sub.add_theme_color_override("font_color", Color(0.62, 0.62, 0.74))
-	sub.position = Vector2(138, 44); sub.size = Vector2(600, 22)
+	sub.position = Vector2(128, 32); sub.size = Vector2(440, 22)
 	hp.add_child(sub)
 
 	var resources := HBoxContainer.new()
-	resources.position = Vector2(850, 10)
+	resources.set_anchors_and_offsets_preset(Control.PRESET_TOP_RIGHT)
+	resources.offset_left = -350
+	resources.offset_right = -12
+	resources.offset_top = 6
 	resources.add_theme_constant_override("separation", 8)
 	hp.add_child(resources)
 	for item in [["GOLD", gold_balance], ["VIALS", dust_balance], ["PACKS", pack_inventory]]:
 		var tile := PanelContainer.new()
-		tile.custom_minimum_size = Vector2(128, 50)
-		tile.add_theme_stylebox_override("panel", style(Color(0.30, 0.40, 0.58), 8))
+		tile.custom_minimum_size = Vector2(106, 46)
+		tile.add_theme_stylebox_override("panel", _db_sidebar_chip(Color("8a7958")))
 		resources.add_child(tile)
 		var stack := VBoxContainer.new()
 		stack.add_theme_constant_override("separation", 0)
@@ -7996,10 +8010,60 @@ func _build_db_header(parent: Control) -> void:
 		amount.add_theme_font_size_override("font_size", 20)
 		stack.add_child(amount)
 
+func _db_sidebar_chip(tint: Color) -> StyleBoxFlat:
+	var chip := StyleBoxFlat.new()
+	chip.bg_color = Color("111b29")
+	chip.border_color = Color("344052").lerp(tint, 0.27)
+	chip.set_border_width_all(1)
+	chip.set_corner_radius_all(7)
+	chip.content_margin_left = 5
+	chip.content_margin_right = 5
+	chip.content_margin_top = 3
+	chip.content_margin_bottom = 3
+	return chip
+
+func _db_selected_chip(tint: Color) -> StyleBoxFlat:
+	var selected := _db_sidebar_chip(tint)
+	selected.bg_color = Color("172130").lerp(tint, 0.24)
+	selected.border_color = tint.lightened(0.12)
+	selected.border_width_left = 3
+	selected.set_border_width_all(2)
+	return selected
+
+func _db_sidebar_states(node: Node) -> void:
+	if node is Button:
+		var btn := node as Button
+		var normal := btn.get_theme_stylebox("normal") as StyleBoxFlat
+		if normal != null:
+			var hover := normal.duplicate() as StyleBoxFlat
+			hover.bg_color = normal.bg_color.lightened(0.10)
+			hover.border_color = normal.border_color.lightened(0.20)
+			hover.shadow_size = 0
+			var pressed := normal.duplicate() as StyleBoxFlat
+			pressed.bg_color = normal.bg_color.darkened(0.12)
+			pressed.shadow_size = 0
+			var focus := StyleBoxFlat.new()
+			focus.bg_color = Color.TRANSPARENT
+			focus.border_color = Color("dfc18a")
+			focus.set_border_width_all(2)
+			focus.set_corner_radius_all(6)
+			btn.add_theme_stylebox_override("hover", hover)
+			btn.add_theme_stylebox_override("pressed", pressed)
+			btn.add_theme_stylebox_override("focus", focus)
+			var ink := Color("e4e7ed") if normal.bg_color.get_luminance() < 0.35 else Color("10141b")
+			btn.add_theme_color_override("font_color", ink)
+			btn.add_theme_color_override("font_hover_color", ink)
+			btn.add_theme_color_override("font_pressed_color", ink)
+			btn.add_theme_color_override("font_focus_color", ink)
+	for child in node.get_children():
+		_db_sidebar_states(child)
+
 func _db_sep(parent: Control) -> void:
 	var sep := HSeparator.new()
 	var ss := StyleBoxFlat.new()
-	ss.bg_color = Color(0.18, 0.18, 0.28, 0.40)
+	ss.bg_color = Color("685438")
+	ss.content_margin_top = 1
+	ss.content_margin_bottom = 1
 	sep.add_theme_stylebox_override("separator", ss)
 	parent.add_child(sep)
 
@@ -8007,20 +8071,28 @@ func _build_db_filter_column(parent: Control) -> void:
 	if editing_deck_slot_idx >= 0 and _db_class_view not in ["All", "Neutral", selected_deck_class]:
 		_db_class_view = "All"
 	var pc := PanelContainer.new()
-	pc.custom_minimum_size = Vector2(210, 0)
+	pc.size_flags_horizontal = Control.SIZE_EXPAND_FILL
 	pc.size_flags_vertical = Control.SIZE_FILL
 	var ps := StyleBoxFlat.new()
-	ps.bg_color = Color(0.024, 0.030, 0.050, 1.0)
-	ps.border_color = Color(0.12, 0.10, 0.05)
-	ps.set_border_width_all(0); ps.border_width_right = 1
+	ps.bg_color = Color(0.035, 0.055, 0.085, 0.94)
+	ps.border_color = Color("6d5837")
+	ps.shadow_color = Color(0, 0, 0, 0.5)
+	ps.shadow_size = 5
+	ps.set_border_width_all(1); ps.set_corner_radius_all(9)
 	pc.add_theme_stylebox_override("panel", ps)
-	parent.add_child(pc)
+	var sidebar_scroll := ScrollContainer.new()
+	sidebar_scroll.custom_minimum_size = Vector2(218, 0)
+	sidebar_scroll.size_flags_vertical = Control.SIZE_EXPAND_FILL
+	sidebar_scroll.horizontal_scroll_mode = ScrollContainer.SCROLL_MODE_DISABLED
+	sidebar_scroll.follow_focus = false
+	parent.add_child(sidebar_scroll)
+	sidebar_scroll.add_child(pc)
 
 	var mc := MarginContainer.new()
-	mc.add_theme_constant_override("margin_left", 10)
-	mc.add_theme_constant_override("margin_right", 10)
-	mc.add_theme_constant_override("margin_top", 10)
-	mc.add_theme_constant_override("margin_bottom", 10)
+	mc.add_theme_constant_override("margin_left", 8)
+	mc.add_theme_constant_override("margin_right", 8)
+	mc.add_theme_constant_override("margin_top", 9)
+	mc.add_theme_constant_override("margin_bottom", 9)
 	pc.add_child(mc)
 
 	var vb := VBoxContainer.new()
@@ -8030,28 +8102,28 @@ func _build_db_filter_column(parent: Control) -> void:
 
 	# Header row
 	var fhdr := HBoxContainer.new(); vb.add_child(fhdr)
-	var fhdr_lbl := Label.new(); fhdr_lbl.text = "FILTERS"
-	fhdr_lbl.add_theme_font_size_override("font_size", 14)
+	var fhdr_lbl := Label.new(); fhdr_lbl.text = "CARD LIBRARY"
+	fhdr_lbl.add_theme_font_size_override("font_size", 15)
 	fhdr_lbl.add_theme_color_override("font_color", GOLD_COLOR)
 	fhdr_lbl.size_flags_horizontal = Control.SIZE_FILL | Control.SIZE_EXPAND
 	fhdr.add_child(fhdr_lbl)
 	var clear_btn := Button.new(); clear_btn.text = "RESET"
 	clear_btn.add_theme_font_size_override("font_size", 11)
-	clear_btn.custom_minimum_size = Vector2(60, 24)
-	clear_btn.add_theme_stylebox_override("normal", style(Color(0.45, 0.28, 0.18), 5))
+	clear_btn.custom_minimum_size = Vector2(48, 26)
+	clear_btn.add_theme_stylebox_override("normal", _db_sidebar_chip(Color("b49b70")))
 	clear_btn.pressed.connect(func():
 		_db_class_view = "All"
 		_db_owned_only = false; _db_cost_filter = -1
-		_db_rarity_filter = ""; _db_type_filter = ""; _db_search_text = ""
+		_db_rarity_filter = ""; _db_type_filter = ""; _db_search_text = ""; _db_page = 0
 		show_deck_builder())
 	fhdr.add_child(clear_btn)
 
 	_db_sep(vb)
 
 	# Search
-	var srch_lbl := Label.new(); srch_lbl.text = "SEARCH"
+	var srch_lbl := Label.new(); srch_lbl.text = "FIND A CARD"
 	srch_lbl.add_theme_font_size_override("font_size", 11)
-	srch_lbl.add_theme_color_override("font_color", Color(0.55, 0.55, 0.68))
+	srch_lbl.add_theme_color_override("font_color", Color("b7c8df"))
 	vb.add_child(srch_lbl)
 	var srch_row := HBoxContainer.new()
 	srch_row.add_theme_constant_override("separation", 4)
@@ -8061,20 +8133,21 @@ func _build_db_filter_column(parent: Control) -> void:
 	search_field.text = _db_search_text
 	search_field.add_theme_font_size_override("font_size", 13)
 	search_field.custom_minimum_size = Vector2(0, 30)
+	search_field.add_theme_stylebox_override("normal", _db_sidebar_chip(Color("607b9c")))
 	search_field.size_flags_horizontal = Control.SIZE_FILL | Control.SIZE_EXPAND
 	srch_row.add_child(search_field)
 	var srch_go := Button.new(); srch_go.text = "GO"
 	srch_go.custom_minimum_size = Vector2(30, 30)
 	srch_go.add_theme_font_size_override("font_size", 12)
-	srch_go.add_theme_stylebox_override("normal", style(Color(0.35, 0.45, 0.62), 6))
-	srch_go.pressed.connect(func(): _db_search_text = search_field.text; show_deck_builder())
+	srch_go.add_theme_stylebox_override("normal", _db_sidebar_chip(Color("749bc5")))
+	srch_go.pressed.connect(func(): _db_search_text = search_field.text; _db_page = 0; show_deck_builder())
 	srch_row.add_child(srch_go)
-	search_field.text_submitted.connect(func(txt: String): _db_search_text = txt; show_deck_builder())
+	search_field.text_submitted.connect(func(txt: String): _db_search_text = txt; _db_page = 0; show_deck_builder())
 
 	_db_sep(vb)
 
 	# Class browsing is independent of deck ownership and legality.
-	var cls_lbl := Label.new(); cls_lbl.text = "CLASS"
+	var cls_lbl := Label.new(); cls_lbl.text = "CARD CLASS"
 	cls_lbl.add_theme_font_size_override("font_size", 11)
 	vb.add_child(cls_lbl)
 	var cls_grid := GridContainer.new(); cls_grid.columns = 2
@@ -8093,18 +8166,19 @@ func _build_db_filter_column(parent: Control) -> void:
 		cb.add_theme_font_size_override("font_size", 12)
 		var tint := GOLD_COLOR if choice == "All" else (Color(0.34, 0.78, 0.58) if choice == "Neutral" else class_color(choice))
 		if choice == _db_class_view:
-			cb.add_theme_stylebox_override("normal", solid_style(tint, 6))
+			cb.add_theme_stylebox_override("normal", _db_selected_chip(tint))
 			cb.add_theme_color_override("font_color", Color(0.05, 0.05, 0.05))
 		else:
-			cb.add_theme_stylebox_override("normal", style(tint, 6))
+			cb.add_theme_stylebox_override("normal", _db_sidebar_chip(tint))
 		cb.pressed.connect(_db_select_class_view.bind(choice))
+		cb.size_flags_horizontal = Control.SIZE_EXPAND_FILL
 		cls_grid.add_child(cb)
 	_db_sep(vb)
 
 	# Cost filter
 	var cost_lbl := Label.new(); cost_lbl.text = "PLAY POINT COST"
 	cost_lbl.add_theme_font_size_override("font_size", 11)
-	cost_lbl.add_theme_color_override("font_color", Color(0.55, 0.55, 0.68))
+	cost_lbl.add_theme_color_override("font_color", Color("b7c8df"))
 	vb.add_child(cost_lbl)
 	var cost_grid := GridContainer.new(); cost_grid.columns = 5
 	cost_grid.add_theme_constant_override("h_separation", 3)
@@ -8116,45 +8190,47 @@ func _build_db_filter_column(parent: Control) -> void:
 		cb2.add_theme_font_size_override("font_size", 11)
 		cb2.custom_minimum_size = Vector2(28, 24)
 		if _db_cost_filter == cv:
-			cb2.add_theme_stylebox_override("normal", solid_style(GOLD_COLOR, 5))
+			cb2.add_theme_stylebox_override("normal", _db_selected_chip(GOLD_COLOR))
 			cb2.add_theme_color_override("font_color", Color(0.05, 0.05, 0.05))
 		else:
-			cb2.add_theme_stylebox_override("normal", style(Color(0.30, 0.24, 0.09), 5))
-		cb2.pressed.connect(func(): _db_cost_filter = cv; show_deck_builder())
+			cb2.add_theme_stylebox_override("normal", _db_sidebar_chip(Color("607b9c")))
+		cb2.pressed.connect(func(): _db_cost_filter = cv; _db_page = 0; show_deck_builder())
+		cb2.size_flags_horizontal = Control.SIZE_EXPAND_FILL
 		cost_grid.add_child(cb2)
 
 	_db_sep(vb)
 
 	# Rarity filter
-	var rar_lbl := Label.new(); rar_lbl.text = "RARITY"
+	var rar_lbl := Label.new(); rar_lbl.text = "CARD RARITY"
 	rar_lbl.add_theme_font_size_override("font_size", 11)
-	rar_lbl.add_theme_color_override("font_color", Color(0.55, 0.55, 0.68))
+	rar_lbl.add_theme_color_override("font_color", Color("b7c8df"))
 	vb.add_child(rar_lbl)
 	var rar_grid := GridContainer.new(); rar_grid.columns = 2
 	rar_grid.add_theme_constant_override("h_separation", 3)
 	rar_grid.add_theme_constant_override("v_separation", 3)
 	vb.add_child(rar_grid)
-	var rar_vals := ["","Bronze","Silver","Gold","Epic","Legendary","Platinum"]
-	var rar_txts := ["All","Bronze","Silver","Gold","Epic","Legendary","Platinum"]
+	var rar_vals := ["","Bronze","Silver","Gold","Epic","Legendary","Signature Platinum"]
+	var rar_txts := ["All","Bronze","Silver","Gold","Epic","Legendary","Sig. Platinum"]
 	for i in rar_vals.size():
 		var rv: String = rar_vals[i]; var rt: String = rar_txts[i]
 		var rb := Button.new(); rb.text = rt
-		rb.add_theme_font_size_override("font_size", 10)
+		rb.add_theme_font_size_override("font_size", 11)
 		rb.custom_minimum_size = Vector2(86, 27)
 		if _db_rarity_filter == rv:
-			rb.add_theme_stylebox_override("normal", solid_style(GOLD_COLOR, 5))
+			rb.add_theme_stylebox_override("normal", _db_selected_chip(GOLD_COLOR))
 			rb.add_theme_color_override("font_color", Color(0.05, 0.05, 0.05))
 		else:
-			rb.add_theme_stylebox_override("normal", style(Color(0.30, 0.24, 0.09), 5))
-		rb.pressed.connect(func(): _db_rarity_filter = rv; show_deck_builder())
+			rb.add_theme_stylebox_override("normal", _db_sidebar_chip(Color("607b9c")))
+		rb.pressed.connect(func(): _db_rarity_filter = rv; _db_page = 0; show_deck_builder())
+		rb.size_flags_horizontal = Control.SIZE_EXPAND_FILL
 		rar_grid.add_child(rb)
 
 	_db_sep(vb)
 
 	# Type filter
-	var type_lbl := Label.new(); type_lbl.text = "TYPE"
+	var type_lbl := Label.new(); type_lbl.text = "CARD TYPE"
 	type_lbl.add_theme_font_size_override("font_size", 11)
-	type_lbl.add_theme_color_override("font_color", Color(0.55, 0.55, 0.68))
+	type_lbl.add_theme_color_override("font_color", Color("b7c8df"))
 	vb.add_child(type_lbl)
 	var type_grid := GridContainer.new(); type_grid.columns = 2
 	type_grid.add_theme_constant_override("h_separation", 3)
@@ -8166,27 +8242,27 @@ func _build_db_filter_column(parent: Control) -> void:
 		tb.add_theme_font_size_override("font_size", 11)
 		tb.custom_minimum_size = Vector2(86, 27)
 		if _db_type_filter == tv:
-			tb.add_theme_stylebox_override("normal", solid_style(GOLD_COLOR, 5))
+			tb.add_theme_stylebox_override("normal", _db_selected_chip(GOLD_COLOR))
 			tb.add_theme_color_override("font_color", Color(0.05, 0.05, 0.05))
 		else:
-			tb.add_theme_stylebox_override("normal", style(Color(0.30, 0.24, 0.09), 5))
-		tb.pressed.connect(func(): _db_type_filter = tv; show_deck_builder())
+			tb.add_theme_stylebox_override("normal", _db_sidebar_chip(Color("607b9c")))
+		tb.pressed.connect(func(): _db_type_filter = tv; _db_page = 0; show_deck_builder())
+		tb.size_flags_horizontal = Control.SIZE_EXPAND_FILL
 		type_grid.add_child(tb)
 
 	_db_sep(vb)
 
 	# Owned-only toggle
 	var owned_btn := Button.new()
-	owned_btn.text = ("CHECK OWNED ONLY" if _db_owned_only else "CIRCLE OWNED ONLY")
 	owned_btn.text = ("OWNED ONLY: ON" if _db_owned_only else "OWNED ONLY: OFF")
 	owned_btn.add_theme_font_size_override("font_size", 12)
 	owned_btn.custom_minimum_size = Vector2(0, 32)
 	if _db_owned_only:
-		owned_btn.add_theme_stylebox_override("normal", solid_style(Color(0.28, 0.65, 0.38), 8))
+		owned_btn.add_theme_stylebox_override("normal", _db_selected_chip(Color(0.28, 0.65, 0.38)))
 		owned_btn.add_theme_color_override("font_color", Color(0.04, 0.04, 0.04))
 	else:
-		owned_btn.add_theme_stylebox_override("normal", style(Color(0.28, 0.48, 0.28), 8))
-	owned_btn.pressed.connect(func(): _db_owned_only = !_db_owned_only; show_deck_builder())
+		owned_btn.add_theme_stylebox_override("normal", _db_sidebar_chip(Color("6fbeb5")))
+	owned_btn.pressed.connect(func(): _db_owned_only = !_db_owned_only; _db_page = 0; show_deck_builder())
 	vb.add_child(owned_btn)
 
 	var spacer := Control.new()
@@ -8197,6 +8273,7 @@ var _db_class_view: String = "All"
 
 func _db_select_class_view(choice: String) -> void:
 	_db_class_view = choice
+	_db_page = 0
 	show_deck_builder()
 
 func _db_card_passes_filter(cd: Dictionary) -> bool:
@@ -8214,7 +8291,11 @@ func _db_card_passes_filter(cd: Dictionary) -> bool:
 			if cv < 7: return false
 		elif cv != _db_cost_filter:
 			return false
-	if _db_rarity_filter != "" and str(cd.get("rarity", "")) != _db_rarity_filter: return false
+	if _db_rarity_filter != "":
+		var actual_rarity := str(cd.get("rarity", ""))
+		if _db_rarity_filter in ["Platinum", "Signature Platinum"]:
+			if actual_rarity not in ["Platinum", "Signature Platinum"]: return false
+		elif actual_rarity != _db_rarity_filter: return false
 	if _db_type_filter != "":
 		var actual_type := "Amulet" if bool(cd.get("is_amulet", false)) else ("Spell" if bool(cd.get("is_spell", false)) else "Follower")
 		if actual_type != _db_type_filter: return false
@@ -8224,13 +8305,90 @@ func _db_card_passes_filter(cd: Dictionary) -> bool:
 			return false
 	return true
 
+func _db_tile_text(parent: Control, value: String, bounds: Rect2, font_px: int, tint: Color) -> Label:
+	var item := Label.new()
+	item.text = value
+	item.add_theme_font_size_override("font_size", font_px)
+	item.add_theme_color_override("font_color", tint)
+	item.horizontal_alignment = HORIZONTAL_ALIGNMENT_CENTER
+	item.vertical_alignment = VERTICAL_ALIGNMENT_CENTER
+	item.clip_text = true
+	item.text_overrun_behavior = TextServer.OVERRUN_TRIM_ELLIPSIS
+	item.mouse_filter = Control.MOUSE_FILTER_IGNORE
+	parent.add_child(item)
+	item.position = bounds.position
+	item.size = bounds.size
+	return item
+
+func _db_collection_face(source: Dictionary) -> Panel:
+	var cd := CardView.normalize_card(source)
+	var rarity := str(cd.get("rarity", "Bronze"))
+	var card_class := str(cd.get("class", "Neutral"))
+	var premium := rarity in ["Legendary", "Platinum", "Signature Platinum"]
+	# Use the original ornate card faces at the same size as ordinary cards.
+	if premium:
+		return card_panel(cd, Vector2.ZERO, DB_CARD_SIZE, false)
+	var tint := card_rarity_color(rarity)
+	if rarity in ["Bronze", "Silver"]:
+		tint = class_color(card_class)
+	elif rarity == "Legendary":
+		tint = Color("ffc65b")
+	elif rarity in ["Platinum", "Signature Platinum"]:
+		tint = Color("baf4ff")
+	var face := Panel.new()
+	face.custom_minimum_size = DB_CARD_SIZE
+	face.size = DB_CARD_SIZE
+	face.clip_contents = true
+	var frame := StyleBoxFlat.new()
+	frame.bg_color = Color("10182a")
+	frame.border_color = tint
+	frame.set_border_width_all(2)
+	frame.set_corner_radius_all(10)
+	face.add_theme_stylebox_override("panel", frame)
+	var art := TextureRect.new()
+	art.texture = CardArt.resolve(cd)
+	art.expand_mode = TextureRect.EXPAND_IGNORE_SIZE
+	art.stretch_mode = TextureRect.STRETCH_KEEP_ASPECT_COVERED
+	art.mouse_filter = Control.MOUSE_FILTER_IGNORE
+	face.add_child(art)
+	art.position = Vector2(7, 39)
+	art.size = Vector2(150, 116)
+	CardView.apply_rarity_foil(art, rarity)
+	var name_text := _db_tile_text(face, str(cd.get("name", "Card")), Rect2(36, 5, 121, 31), 13, Color("f6f4ef"))
+	name_text.tooltip_text = str(cd.get("name", "Card"))
+	name_text.autowrap_mode = TextServer.AUTOWRAP_WORD_SMART
+	name_text.max_lines_visible = 2
+	var cost := Panel.new()
+	var gem := StyleBoxFlat.new()
+	gem.bg_color = Color("205b9d")
+	gem.border_color = Color("a7d7ff")
+	gem.set_border_width_all(1)
+	gem.set_corner_radius_all(12)
+	cost.add_theme_stylebox_override("panel", gem)
+	cost.mouse_filter = Control.MOUSE_FILTER_IGNORE
+	face.add_child(cost)
+	cost.position = Vector2(7, 8)
+	cost.size = Vector2(27, 26)
+	_db_tile_text(cost, str(card_int_value(cd, "cost")), Rect2(0, 0, 27, 26), 15, Color.WHITE)
+	var kind := "AMULET" if bool(cd.get("is_amulet", false)) else ("SPELL" if bool(cd.get("is_spell", false)) else "FOLLOWER")
+	var stat_line := kind
+	if kind == "FOLLOWER":
+		stat_line = "ATK %d   /   HP %d" % [card_int_value(cd, "attack"), card_int_value(cd, "health")]
+	_db_tile_text(face, stat_line, Rect2(7, 157, 150, 23), 13, Color("f4f5ff"))
+	_db_tile_text(face, "%s • %s" % [card_class.to_upper(), kind], Rect2(7, 180, 150, 15), 10, Color("bdc9dd"))
+	var rarity_caption := "SIGNATURE PLATINUM" if rarity == "Platinum" else rarity.to_upper()
+	_db_tile_text(face, rarity_caption, Rect2(7, 195, 150, 18), 11 if rarity_caption == "SIGNATURE PLATINUM" else 12, tint.lightened(0.15))
+	return face
+
 func _build_db_card_grid(parent: Control) -> void:
 	var pc := PanelContainer.new()
 	pc.size_flags_horizontal = Control.SIZE_FILL | Control.SIZE_EXPAND
 	pc.size_flags_vertical = Control.SIZE_FILL
 	var ps := StyleBoxFlat.new()
-	ps.bg_color = Color(0.022, 0.028, 0.046, 1.0)
-	ps.set_border_width_all(0)
+	ps.bg_color = Color(0.026, 0.039, 0.063, 0.84)
+	ps.border_color = Color("39485c")
+	ps.set_border_width_all(1)
+	ps.set_corner_radius_all(9)
 	pc.add_theme_stylebox_override("panel", ps)
 	parent.add_child(pc)
 
@@ -8243,64 +8401,132 @@ func _build_db_card_grid(parent: Control) -> void:
 	pc.add_child(mc)
 
 	var vb := VBoxContainer.new()
-	vb.add_theme_constant_override("separation", 8)
+	vb.add_theme_constant_override("separation", 5)
 	vb.size_flags_vertical = Control.SIZE_FILL
 	mc.add_child(vb)
 
-	var shown := 0
+	var matching: Array = []
 	for cd2 in cards:
-		if _db_card_passes_filter(cd2): shown += 1
+		if cd2 is Dictionary and _db_card_passes_filter(cd2): matching.append(cd2)
+	var shown := matching.size()
+	var pages := maxi(1, ceili(float(shown) / DB_PAGE_SIZE))
+	_db_page = clampi(_db_page, 0, pages - 1)
 	var cnt_lbl := Label.new()
-	cnt_lbl.text = "COLLECTION  •  %d CARDS" % shown
+	cnt_lbl.text = "COLLECTION  /  %d CARDS" % shown
 	cnt_lbl.add_theme_font_size_override("font_size", 16)
-	cnt_lbl.add_theme_color_override("font_color", Color(0.52, 0.52, 0.66))
-	vb.add_child(cnt_lbl)
+	cnt_lbl.add_theme_color_override("font_color", Color(0.83, 0.87, 0.96))
+	var pager := HBoxContainer.new()
+	pager.add_theme_constant_override("separation", 10)
+	vb.add_child(pager)
+	cnt_lbl.size_flags_horizontal = Control.SIZE_EXPAND_FILL
+	pager.add_child(cnt_lbl)
+	var prev := Button.new()
+	prev.text = "‹"
+	prev.tooltip_text = "Previous page"
+	prev.add_theme_stylebox_override("normal", _db_sidebar_chip(Color("748399")))
+	prev.custom_minimum_size = Vector2(40, 30)
+	prev.disabled = _db_page == 0
+	prev.pressed.connect(func(): _db_page -= 1; show_deck_builder())
+	pager.add_child(prev)
+	var page_label := Label.new()
+	page_label.text = "PAGE %d / %d" % [_db_page + 1, pages]
+	page_label.custom_minimum_size.x = 90
+	page_label.horizontal_alignment = HORIZONTAL_ALIGNMENT_CENTER
+	page_label.vertical_alignment = VERTICAL_ALIGNMENT_CENTER
+	pager.add_child(page_label)
+	var next := Button.new()
+	next.text = "›"
+	next.tooltip_text = "Next page"
+	next.add_theme_stylebox_override("normal", _db_sidebar_chip(Color("748399")))
+	next.custom_minimum_size = Vector2(40, 30)
+	next.disabled = _db_page >= pages - 1
+	next.pressed.connect(func(): _db_page += 1; show_deck_builder())
+	pager.add_child(next)
 
 	var scroll := ScrollContainer.new()
 	scroll.size_flags_vertical = Control.SIZE_FILL | Control.SIZE_EXPAND
 	scroll.horizontal_scroll_mode = ScrollContainer.SCROLL_MODE_DISABLED
+	scroll.follow_focus = false
+	scroll.clip_contents = true
 	vb.add_child(scroll)
 
 	var grid := GridContainer.new()
-	grid.columns = 6
-	grid.add_theme_constant_override("h_separation", 8)
-	grid.add_theme_constant_override("v_separation", 8)
+	var available_width := get_viewport_rect().size.x - 218.0 - 300.0 - 76.0
+	var fit_columns := clampi(int((available_width + 10.0) / (DB_CARD_SIZE.x + 10.0)), 1, 4)
+	grid.columns = mini(fit_columns, maxi(1, mini(DB_PAGE_SIZE, shown - _db_page * DB_PAGE_SIZE)))
+	grid.size_flags_horizontal = Control.SIZE_SHRINK_CENTER
+	grid.add_theme_constant_override("h_separation", 10)
+	grid.add_theme_constant_override("v_separation", 10)
 	scroll.add_child(grid)
 
-	for cd in cards:
-		if not _db_card_passes_filter(cd): continue
-		var id := str(cd["id"])
+	for cd in matching.slice(_db_page * DB_PAGE_SIZE, (_db_page + 1) * DB_PAGE_SIZE):
+		var id := str(cd.get("id", ""))
+		if id.is_empty(): continue
 		var rarity := str(cd["rarity"])
 		var owned := int(collection_owned.get(id, 0))
 
 		var box := VBoxContainer.new()
-		box.custom_minimum_size = Vector2(112, 196)
+		box.custom_minimum_size = Vector2(DB_CARD_SIZE.x, DB_CARD_SIZE.y + 49)
+		box.add_theme_constant_override("separation", 2)
 
-		var cp := card_panel(cd, Vector2.ZERO, Vector2(112, 158))
-		if owned <= 0:
-			cp.modulate = Color(0.44, 0.48, 0.58, 0.82)
+		var cp := _db_collection_face(cd)
+		# Keep the artwork and premium foil visible even for unowned cards.
+		# CREATE/PACK ONLY below the tile communicates ownership instead.
 		var tap_btn := Button.new()
 		tap_btn.set_anchors_and_offsets_preset(Control.PRESET_FULL_RECT)
 		tap_btn.flat = true
+		tap_btn.tooltip_text = "%s — inspect card" % str(cd.get("name", "Card"))
+		tap_btn.mouse_default_cursor_shape = Control.CURSOR_POINTING_HAND
 		var esb := StyleBoxEmpty.new()
 		tap_btn.add_theme_stylebox_override("normal", esb)
-		tap_btn.add_theme_stylebox_override("hover", esb)
-		tap_btn.add_theme_stylebox_override("pressed", esb)
+		var card_focus := StyleBoxFlat.new()
+		card_focus.bg_color = Color.TRANSPARENT
+		card_focus.border_color = Color("ffe0a0")
+		card_focus.set_border_width_all(2)
+		card_focus.set_corner_radius_all(9)
+		card_focus.shadow_color = Color(0.95, 0.67, 0.23, 0.4)
+		card_focus.shadow_size = 5
+		tap_btn.add_theme_stylebox_override("hover", card_focus)
+		tap_btn.add_theme_stylebox_override("focus", card_focus)
+		tap_btn.add_theme_stylebox_override("pressed", card_focus)
 		var captured_cd: Dictionary = cd.duplicate()
 		tap_btn.pressed.connect(func(): _show_db_card_preview(captured_cd))
 		cp.add_child(tap_btn)
 		box.add_child(cp)
 
+		var caption_box := VBoxContainer.new()
+		caption_box.add_theme_constant_override("separation", 1)
+		var full_name := Label.new()
+		full_name.text = str(cd.get("name", "Card"))
+		full_name.custom_minimum_size = Vector2(DB_CARD_SIZE.x, 22)
+		full_name.add_theme_font_size_override("font_size", 12)
+		full_name.add_theme_color_override("font_color", Color("f6f4ef"))
+		full_name.horizontal_alignment = HORIZONTAL_ALIGNMENT_CENTER
+		full_name.vertical_alignment = VERTICAL_ALIGNMENT_CENTER
+		full_name.autowrap_mode = TextServer.AUTOWRAP_WORD_SMART
+		full_name.tooltip_text = full_name.text
+		caption_box.add_child(full_name)
+		var rarity_label := Label.new()
+		rarity_label.text = ("Signature Platinum" if rarity == "Platinum" else rarity).to_upper()
+		rarity_label.add_theme_font_size_override("font_size", 9)
+		rarity_label.add_theme_color_override("font_color", Color("ffd17a") if rarity == "Legendary" else (Color("c9f6ff") if rarity in ["Platinum", "Signature Platinum"] else Color("b9c7dc")))
+		rarity_label.horizontal_alignment = HORIZONTAL_ALIGNMENT_CENTER
+		if rarity in ["Legendary", "Platinum", "Signature Platinum"]:
+			caption_box.add_child(rarity_label)
+		else:
+			rarity_label.free()
+		box.add_child(caption_box)
+
 		if owned > 0:
 			var allowed := mini(owned, int(COPY_LIMITS.get(rarity, 1)))
 			var in_deck := count_in_deck(id)
 			var add_row := HBoxContainer.new()
-			add_row.custom_minimum_size = Vector2(112, 28)
+			add_row.custom_minimum_size = Vector2(DB_CARD_SIZE.x, 27)
 			add_row.add_theme_constant_override("separation", 2)
 			var chip := Label.new()
 			chip.text = "%d/%d" % [in_deck, allowed]
 			chip.add_theme_font_size_override("font_size", 12)
-			chip.add_theme_color_override("font_color", GOLD_COLOR if in_deck > 0 else Color(0.45, 0.45, 0.55))
+			chip.add_theme_color_override("font_color", GOLD_COLOR if in_deck > 0 else Color("a6b5c9"))
 			chip.custom_minimum_size = Vector2(28, 26)
 			chip.horizontal_alignment = HORIZONTAL_ALIGNMENT_CENTER
 			chip.vertical_alignment = VERTICAL_ALIGNMENT_CENTER
@@ -8308,14 +8534,14 @@ func _build_db_card_grid(parent: Control) -> void:
 			var add_btn := Button.new(); add_btn.text = "+ ADD"
 			add_btn.add_theme_font_size_override("font_size", 12)
 			add_btn.size_flags_horizontal = Control.SIZE_FILL | Control.SIZE_EXPAND
-			add_btn.custom_minimum_size = Vector2(0, 26)
+			add_btn.custom_minimum_size = Vector2(0, 27)
 			var can_add := (editing_deck_slot_idx >= 0 and saved_deck.size() < 40 and in_deck < allowed)
 			add_btn.disabled = not can_add
 			if editing_deck_slot_idx < 0:
 				add_btn.tooltip_text = "Select a deck slot first"
 			elif not can_add:
 				add_btn.tooltip_text = "Limit reached"
-			add_btn.add_theme_stylebox_override("normal", style(Color(0.22, 0.52, 0.28), 5))
+			add_btn.add_theme_stylebox_override("normal", _db_sidebar_chip(Color("6fbeb5")))
 			add_btn.add_theme_stylebox_override("hover", solid_style(Color(0.28, 0.62, 0.34), 5))
 			add_btn.pressed.connect(add_card_to_deck.bind(id))
 			add_row.add_child(add_btn)
@@ -8324,10 +8550,10 @@ func _build_db_card_grid(parent: Control) -> void:
 			var cost_v := int(CRAFT_COSTS[rarity])
 			var craft_btn := Button.new()
 			craft_btn.text = "CREATE %s" % _fmt_vial_cost(cost_v)
-			craft_btn.add_theme_font_size_override("font_size", 9)
-			craft_btn.custom_minimum_size = Vector2(112, 26)
+			craft_btn.add_theme_font_size_override("font_size", 12)
+			craft_btn.custom_minimum_size = Vector2(DB_CARD_SIZE.x, 27)
 			craft_btn.disabled = dust_balance < cost_v
-			craft_btn.add_theme_stylebox_override("normal", style(Color(0.42, 0.35, 0.16), 5))
+			craft_btn.add_theme_stylebox_override("normal", _db_sidebar_chip(Color("c3a36b")))
 			craft_btn.pressed.connect(craft_from_deck_builder.bind(id))
 			box.add_child(craft_btn)
 		else:
@@ -8335,7 +8561,7 @@ func _build_db_card_grid(parent: Control) -> void:
 			locked_lbl.horizontal_alignment = HORIZONTAL_ALIGNMENT_CENTER
 			locked_lbl.add_theme_font_size_override("font_size", 9)
 			locked_lbl.add_theme_color_override("font_color", Color(0.42, 0.42, 0.52))
-			locked_lbl.custom_minimum_size = Vector2(112, 24)
+			locked_lbl.custom_minimum_size = Vector2(DB_CARD_SIZE.x, 27)
 			box.add_child(locked_lbl)
 
 		grid.add_child(box)
@@ -8350,25 +8576,33 @@ func _build_db_card_grid(parent: Control) -> void:
 
 func _build_db_deck_panel(parent: Control) -> void:
 	var pc := PanelContainer.new()
-	pc.custom_minimum_size = Vector2(314, 0)
+	pc.size_flags_horizontal = Control.SIZE_EXPAND_FILL
 	pc.size_flags_vertical = Control.SIZE_FILL
 	var ps := StyleBoxFlat.new()
-	ps.bg_color = Color(0.020, 0.025, 0.042, 1.0)
-	ps.border_color = Color(0.12, 0.10, 0.05)
-	ps.set_border_width_all(0); ps.border_width_left = 1
+	ps.bg_color = Color(0.035, 0.055, 0.085, 0.94)
+	ps.border_color = Color("6d5837")
+	ps.shadow_color = Color(0, 0, 0, 0.5)
+	ps.shadow_size = 5
+	ps.set_border_width_all(1); ps.set_corner_radius_all(9)
 	pc.add_theme_stylebox_override("panel", ps)
-	parent.add_child(pc)
+	var deck_scroll := ScrollContainer.new()
+	deck_scroll.custom_minimum_size = Vector2(300, 0)
+	deck_scroll.size_flags_vertical = Control.SIZE_EXPAND_FILL
+	deck_scroll.horizontal_scroll_mode = ScrollContainer.SCROLL_MODE_DISABLED
+	deck_scroll.follow_focus = false
+	parent.add_child(deck_scroll)
+	deck_scroll.add_child(pc)
 
 	var mc := MarginContainer.new()
-	mc.add_theme_constant_override("margin_left", 10)
-	mc.add_theme_constant_override("margin_right", 10)
-	mc.add_theme_constant_override("margin_top", 10)
-	mc.add_theme_constant_override("margin_bottom", 10)
+	mc.add_theme_constant_override("margin_left", 8)
+	mc.add_theme_constant_override("margin_right", 8)
+	mc.add_theme_constant_override("margin_top", 9)
+	mc.add_theme_constant_override("margin_bottom", 9)
 	mc.size_flags_vertical = Control.SIZE_FILL
 	pc.add_child(mc)
 
 	var vb := VBoxContainer.new()
-	vb.add_theme_constant_override("separation", 8)
+	vb.add_theme_constant_override("separation", 7)
 	vb.size_flags_vertical = Control.SIZE_FILL
 	mc.add_child(vb)
 
@@ -8376,24 +8610,88 @@ func _build_db_deck_panel(parent: Control) -> void:
 	_db_sep(vb)
 
 	if editing_deck_slot_idx < 0:
+		var empty_panel := PanelContainer.new()
+		var workspace_style := _db_sidebar_chip(Color("555b66"))
+		workspace_style.content_margin_left = 12
+		workspace_style.content_margin_right = 12
+		workspace_style.content_margin_top = 14
+		workspace_style.content_margin_bottom = 14
+		workspace_style.bg_color = Color("111b29")
+		workspace_style.border_color = Color("937348")
+		empty_panel.add_theme_stylebox_override("panel", workspace_style)
+		vb.add_child(empty_panel)
+		var empty_stack := VBoxContainer.new()
+		empty_stack.add_theme_constant_override("separation", 10)
+		empty_panel.add_child(empty_stack)
+		var hint_title := Label.new()
+		hint_title.text = "DECK WORKSPACE"
+		hint_title.horizontal_alignment = HORIZONTAL_ALIGNMENT_CENTER
+		hint_title.add_theme_color_override("font_color", GOLD_COLOR)
+		hint_title.add_theme_font_size_override("font_size", 16)
+		empty_stack.add_child(hint_title)
+		var showcase := TextureRect.new()
+		showcase.texture = class_leader_texture(selected_class)
+		showcase.expand_mode = TextureRect.EXPAND_IGNORE_SIZE
+		showcase.stretch_mode = TextureRect.STRETCH_KEEP_ASPECT_COVERED
+		showcase.custom_minimum_size = Vector2(0, 88)
+		showcase.clip_contents = true
+		showcase.mouse_filter = Control.MOUSE_FILTER_IGNORE
+		empty_stack.add_child(showcase)
 		var hint := Label.new()
-		hint.text = "YOUR NEXT DECK\n\nChoose an existing deck above or select NEW to create one.\n\n40 cards • Class + Neutral"
-		hint.add_theme_font_size_override("font_size", 14)
-		hint.add_theme_color_override("font_color", Color(0.48, 0.48, 0.64))
+		hint.text = "Your next strategy starts here.\n40 cards  •  Class + Neutral"
+		hint.add_theme_font_size_override("font_size", 13)
+		hint.add_theme_color_override("font_color", Color("b7c8df"))
 		hint.autowrap_mode = TextServer.AUTOWRAP_WORD_SMART
-		vb.add_child(hint)
+		empty_stack.add_child(hint)
+		var new_deck := Button.new()
+		new_deck.text = "+ CREATE A DECK"
+		new_deck.custom_minimum_size.y = 36
+		new_deck.add_theme_stylebox_override("normal", solid_style(Color("e4bd77"), 7))
+		new_deck.add_theme_color_override("font_color", Color("111827"))
+		new_deck.disabled = deck_slots.size() >= MAX_DECK_SLOTS
+		new_deck.pressed.connect(func(): _show_create_slot_overlay())
+		empty_stack.add_child(new_deck)
+		_db_sep(vb)
+		var overview := Label.new()
+		overview.text = "COLLECTION OVERVIEW"
+		overview.add_theme_font_size_override("font_size", 12)
+		overview.add_theme_color_override("font_color", Color("c9b58d"))
+		vb.add_child(overview)
+		var unique_owned := 0
+		for owned_id in collection_owned:
+			if int(collection_owned[owned_id]) > 0:
+				unique_owned += 1
+		var summary := Label.new()
+		summary.text = "%d unique cards owned\n%d cards in catalog\n%d deck slots available" % [unique_owned, cards.size(), maxi(0, MAX_DECK_SLOTS - deck_slots.size())]
+		summary.add_theme_font_size_override("font_size", 14)
+		summary.add_theme_color_override("font_color", Color("bdc9dd"))
+		vb.add_child(summary)
+		var collection_progress := ProgressBar.new()
+		collection_progress.max_value = maxf(1.0, float(cards.size()))
+		collection_progress.value = unique_owned
+		collection_progress.show_percentage = false
+		collection_progress.custom_minimum_size.y = 7
+		var track := StyleBoxFlat.new()
+		track.bg_color = Color("253044")
+		track.set_corner_radius_all(4)
+		var bar_fill := StyleBoxFlat.new()
+		bar_fill.bg_color = Color("d7af69")
+		bar_fill.set_corner_radius_all(4)
+		collection_progress.add_theme_stylebox_override("background", track)
+		collection_progress.add_theme_stylebox_override("fill", bar_fill)
+		vb.add_child(collection_progress)
 		return
 
 	var slot: Dictionary = deck_slots[editing_deck_slot_idx]
 	var slot_class := str(slot.get("class", "Hope"))
 
 	var leader_row := HBoxContainer.new()
-	leader_row.custom_minimum_size = Vector2(0, 88)
+	leader_row.custom_minimum_size = Vector2(0, 72)
 	leader_row.add_theme_constant_override("separation", 10)
 	vb.add_child(leader_row)
 
 	var lf := Panel.new()
-	lf.custom_minimum_size = Vector2(70, 86); lf.clip_contents = true
+	lf.custom_minimum_size = Vector2(58, 72); lf.clip_contents = true
 	lf.add_theme_stylebox_override("panel", style(class_color(slot_class).darkened(0.25), 8))
 	leader_row.add_child(lf)
 	var la := TextureRect.new()
@@ -8442,20 +8740,22 @@ func _build_db_deck_panel(parent: Control) -> void:
 	var rename_btn := Button.new(); rename_btn.text = "RENAME"
 	rename_btn.add_theme_font_size_override("font_size", 11)
 	rename_btn.custom_minimum_size = Vector2(0, 24)
-	rename_btn.add_theme_stylebox_override("normal", style(Color(0.38, 0.32, 0.14), 5))
+	rename_btn.add_theme_stylebox_override("normal", _db_sidebar_chip(Color("b49b70")))
 	rename_btn.pressed.connect(func(): _show_db_rename_overlay())
 	info_vb.add_child(rename_btn)
 
 	_build_db_cost_curve(vb, saved_deck)
 	_db_sep(vb)
 
-	var dl_hdr := Label.new(); dl_hdr.text = "DECK LIST  •  %d / 40" % saved_deck.size()
+	var dl_hdr := Label.new(); dl_hdr.text = "CARDS IN DECK  •  %d / 40" % saved_deck.size()
 	dl_hdr.add_theme_font_size_override("font_size", 11)
-	dl_hdr.add_theme_color_override("font_color", Color(0.52, 0.52, 0.66))
+	dl_hdr.add_theme_color_override("font_color", Color("b7c8df"))
 	vb.add_child(dl_hdr)
 
 	var list_scroll := ScrollContainer.new()
 	list_scroll.size_flags_vertical = Control.SIZE_FILL | Control.SIZE_EXPAND
+	list_scroll.custom_minimum_size.y = 120
+	list_scroll.follow_focus = false
 	list_scroll.horizontal_scroll_mode = ScrollContainer.SCROLL_MODE_DISABLED
 	vb.add_child(list_scroll)
 
@@ -8476,7 +8776,7 @@ func _build_db_deck_panel(parent: Control) -> void:
 	var dup_btn := Button.new(); dup_btn.text = "DUPLICATE"
 	dup_btn.size_flags_horizontal = Control.SIZE_FILL | Control.SIZE_EXPAND
 	dup_btn.add_theme_font_size_override("font_size", 12)
-	dup_btn.add_theme_stylebox_override("normal", style(Color(0.28, 0.50, 0.40), 7))
+	dup_btn.add_theme_stylebox_override("normal", _db_sidebar_chip(Color("6fbeb5")))
 	dup_btn.pressed.connect(func():
 		_duplicate_deck_slot(editing_deck_slot_idx)
 		editing_deck_slot_idx = -1
@@ -8485,61 +8785,71 @@ func _build_db_deck_panel(parent: Control) -> void:
 	var del_btn := Button.new(); del_btn.text = "DELETE"
 	del_btn.size_flags_horizontal = Control.SIZE_FILL | Control.SIZE_EXPAND
 	del_btn.add_theme_font_size_override("font_size", 12)
-	del_btn.add_theme_stylebox_override("normal", style(Color(0.62, 0.16, 0.16), 7))
+	del_btn.add_theme_stylebox_override("normal", _db_sidebar_chip(Color("df8181")))
 	del_btn.pressed.connect(func(): _confirm_delete_slot(editing_deck_slot_idx))
 	row1.add_child(del_btn)
 	var reset_btn := Button.new(); reset_btn.text = "RESET TO STARTER"
 	reset_btn.add_theme_font_size_override("font_size", 12)
 	reset_btn.custom_minimum_size = Vector2(0, 32)
-	reset_btn.add_theme_stylebox_override("normal", style(Color(0.42, 0.34, 0.14), 7))
+	reset_btn.add_theme_stylebox_override("normal", _db_sidebar_chip(Color("b49b70")))
 	reset_btn.pressed.connect(func(): build_starter_deck(selected_deck_class); save_profile(); show_deck_builder())
 	act_vb.add_child(reset_btn)
 	var auto_build_btn := Button.new(); auto_build_btn.text = "✦ AUTO-BUILD DECK"
 	auto_build_btn.add_theme_font_size_override("font_size", 12)
 	auto_build_btn.custom_minimum_size = Vector2(0, 34)
-	auto_build_btn.add_theme_stylebox_override("normal", style(Color(0.20, 0.36, 0.58), 7))
+	auto_build_btn.add_theme_stylebox_override("normal", _db_sidebar_chip(Color("8dbff0")))
 	auto_build_btn.add_theme_stylebox_override("hover", style(Color(0.28, 0.46, 0.72), 7))
 	auto_build_btn.pressed.connect(func(): show_auto_build_class_select(false))
 	act_vb.add_child(auto_build_btn)
 
 func _build_db_slot_strip(parent: Control) -> void:
 	var hdr := Label.new()
-	hdr.text = "CUSTOM DECKS  (%d / %d)" % [deck_slots.size(), MAX_DECK_SLOTS]
-	hdr.add_theme_font_size_override("font_size", 12)
+	hdr.text = "MY DECKS  •  %d / %d" % [deck_slots.size(), MAX_DECK_SLOTS]
+	hdr.add_theme_font_size_override("font_size", 15)
 	hdr.add_theme_color_override("font_color", GOLD_COLOR)
 	parent.add_child(hdr)
 
-	var grid := GridContainer.new(); grid.columns = 4
+	var grid := GridContainer.new(); grid.columns = 1
 	grid.add_theme_constant_override("h_separation", 4)
 	grid.add_theme_constant_override("v_separation", 4)
 	parent.add_child(grid)
 
-	for i in range(MAX_DECK_SLOTS):
+	for i in range(deck_slots.size()):
 		var slot_btn := Button.new()
-		slot_btn.custom_minimum_size = Vector2(68, 46)
-		slot_btn.add_theme_font_size_override("font_size", 10)
+		slot_btn.custom_minimum_size = Vector2(0, 42)
+		slot_btn.add_theme_font_size_override("font_size", 13)
 		var is_active := (i == editing_deck_slot_idx)
 		if i < deck_slots.size():
 			var sl: Dictionary = deck_slots[i]
 			var sl_cls := str(sl.get("class", "Hope"))
 			var sl_name := str(sl.get("name", "Deck %d" % (i + 1)))
 			var card_count := int(Array(sl.get("cards", [])).size())
-			slot_btn.text = "%d. %s\n%d/40" % [i + 1, sl_name.left(7), card_count]
+			slot_btn.text = "%s  ·  %d/40\n%s" % [sl_name.left(24), card_count, sl_cls.to_upper()]
+			slot_btn.alignment = HORIZONTAL_ALIGNMENT_LEFT
+			slot_btn.clip_text = true
 			slot_btn.tooltip_text = sl_name
 			if is_active:
-				slot_btn.add_theme_stylebox_override("normal", solid_style(class_color(sl_cls), 6))
+				slot_btn.add_theme_stylebox_override("normal", _db_selected_chip(class_color(sl_cls)))
 				slot_btn.add_theme_color_override("font_color", Color(0.04, 0.04, 0.04))
 			else:
-				slot_btn.add_theme_stylebox_override("normal", style(class_color(sl_cls).darkened(0.52), 6))
+				slot_btn.add_theme_stylebox_override("normal", _db_sidebar_chip(class_color(sl_cls)))
 			var ci := i
 			slot_btn.pressed.connect(func(): _open_slot_in_deck_builder(ci))
 		else:
-			slot_btn.text = "%d.\nNEW" % (i + 1)
+			slot_btn.text = "%d. + NEW" % (i + 1)
 			slot_btn.tooltip_text = "Create new deck in slot %d" % (i + 1)
-			slot_btn.add_theme_stylebox_override("normal", style(Color(0.16, 0.20, 0.34), 6))
-			slot_btn.add_theme_color_override("font_color", Color(0.44, 0.54, 0.82))
+			slot_btn.add_theme_stylebox_override("normal", _db_sidebar_chip(Color("526987")))
+			slot_btn.add_theme_color_override("font_color", Color("a5b8d0"))
 			slot_btn.pressed.connect(func(): _show_create_slot_overlay())
+		slot_btn.size_flags_horizontal = Control.SIZE_EXPAND_FILL
 		grid.add_child(slot_btn)
+	if editing_deck_slot_idx >= 0 and deck_slots.size() < MAX_DECK_SLOTS:
+		var create := Button.new()
+		create.text = "+ NEW DECK"
+		create.custom_minimum_size.y = 30
+		create.add_theme_stylebox_override("normal", _db_sidebar_chip(Color("b49b70")))
+		create.pressed.connect(func(): _show_create_slot_overlay())
+		parent.add_child(create)
 
 func _build_db_cost_curve(parent: Control, deck: Array) -> void:
 	if deck.is_empty(): return
@@ -8558,7 +8868,7 @@ func _build_db_cost_curve(parent: Control, deck: Array) -> void:
 		if b > max_b: max_b = b
 
 	var hbox := HBoxContainer.new()
-	hbox.custom_minimum_size = Vector2(0, 52)
+	hbox.custom_minimum_size = Vector2(0, 44)
 	hbox.add_theme_constant_override("separation", 3)
 	parent.add_child(hbox)
 	for i in range(8):
@@ -8566,7 +8876,7 @@ func _build_db_cost_curve(parent: Control, deck: Array) -> void:
 		col.size_flags_horizontal = Control.SIZE_FILL | Control.SIZE_EXPAND
 		col.add_theme_constant_override("separation", 2)
 		hbox.add_child(col)
-		var bar_h := 28
+		var bar_h := 22
 		var bar_bg := Panel.new(); bar_bg.custom_minimum_size = Vector2(0, bar_h)
 		bar_bg.size_flags_horizontal = Control.SIZE_FILL
 		var bg_s := StyleBoxFlat.new(); bg_s.bg_color = Color(0.08, 0.10, 0.18)
@@ -8576,7 +8886,7 @@ func _build_db_cost_curve(parent: Control, deck: Array) -> void:
 			var fill_h := int(float(buckets[i]) / float(max_b) * bar_h)
 			var fill := Panel.new()
 			fill.set_anchors_preset(Control.PRESET_BOTTOM_WIDE)
-			fill.offset_top = bar_h - fill_h; fill.offset_bottom = 0
+			fill.offset_top = -fill_h; fill.offset_bottom = 0
 			var fs := StyleBoxFlat.new()
 			fs.bg_color = Color(0.35, 0.50, 0.92, 0.88).lerp(GOLD_COLOR, float(i) / 7.0)
 			fs.set_corner_radius_all(3)
@@ -8641,6 +8951,7 @@ func _build_db_deck_list_entries(parent: Control) -> void:
 		nl.custom_minimum_size = Vector2(0, 28)
 		nl.add_theme_font_size_override("font_size", 12)
 		nl.clip_text = true; nl.vertical_alignment = VERTICAL_ALIGNMENT_CENTER
+		nl.tooltip_text = nl.text
 		row.add_child(nl)
 		var rb := Button.new(); rb.text = "-"
 		rb.custom_minimum_size = Vector2(26, 28)
@@ -8652,6 +8963,7 @@ func _build_db_deck_list_entries(parent: Control) -> void:
 		parent.add_child(row)
 
 func _show_db_card_preview(card_data: Dictionary) -> void:
+	card_data = CardView.normalize_card(card_data)
 	var id := str(card_data.get("id", ""))
 	var rarity := str(card_data.get("rarity", "Bronze"))
 	var owned := int(collection_owned.get(id, 0))
@@ -8697,13 +9009,13 @@ func _show_db_card_preview(card_data: Dictionary) -> void:
 	var ix := 312.0
 	var nl2 := label(str(card_data.get("name", "")), Vector2(ix, 22), Vector2(374, 36), 22, pv)
 	nl2.add_theme_color_override("font_color", GOLD_COLOR)
-	var cl2 := label("%s  -  %s  -  Cost %s" % [str(card_data.get("class","")), rarity, str(card_data.get("cost","?"))], Vector2(ix, 62), Vector2(374, 22), 13, pv)
+	var cl2 := label("%s  -  %s  -  Cost %s" % [str(card_data.get("class","")), rarity, CardView.fmt_int(card_data.get("cost", 0))], Vector2(ix, 62), Vector2(374, 22), 13, pv)
 	cl2.add_theme_color_override("font_color", class_color(str(card_data.get("class","Neutral"))).lightened(0.18))
 	label("Type: %s" % str(card_data.get("type","Follower")), Vector2(ix, 88), Vector2(374, 22), 13, pv).add_theme_color_override("font_color", Color(0.60, 0.60, 0.72))
 
 	var stat_y := 116.0
-	if card_data.has("attack") and card_data.has("health"):
-		var sl2 := label("ATK %s  /  HP %s" % [str(card_data.get("attack","?")), str(card_data.get("health","?"))], Vector2(ix, stat_y), Vector2(240, 26), 16, pv)
+	if not bool(card_data.get("is_spell", false)) and not bool(card_data.get("is_amulet", false)) and card_data.has("attack") and card_data.has("health"):
+		var sl2 := label("ATK %s  /  HP %s" % [CardView.fmt_int(card_data.get("attack", 0)), CardView.fmt_int(card_data.get("health", 0))], Vector2(ix, stat_y), Vector2(240, 26), 16, pv)
 		sl2.add_theme_color_override("font_color", Color(0.88, 0.84, 0.62))
 		stat_y += 34.0
 
@@ -8972,99 +9284,215 @@ func _confirm_delete_slot(slot_idx: int) -> void:
 			show_deck_manager(),
 		overlay)
 
+func _dm_style(fill: Color, edge: Color, radius: int = 10) -> StyleBoxFlat:
+	var box := StyleBoxFlat.new()
+	box.bg_color = fill
+	box.border_color = edge
+	box.set_border_width_all(2)
+	box.set_corner_radius_all(radius)
+	box.shadow_color = Color(0, 0, 0, 0.38)
+	box.shadow_size = 8
+	box.content_margin_left = 4
+	box.content_margin_right = 4
+	box.content_margin_top = 4
+	box.content_margin_bottom = 4
+	return box
+
+func _dm_button(parent: Control, title: String, pos: Vector2, dimensions: Vector2, action: Callable, primary: bool = false) -> Button:
+	var btn := button(title, pos, dimensions, action, parent)
+	btn.add_theme_font_size_override("font_size", 13)
+	var ink := Color("101722") if primary else Color("edf3ff")
+	var fill := Color("e3bd79") if primary else Color("152133")
+	var edge := Color("f1d59c") if primary else Color("41526e")
+	btn.add_theme_stylebox_override("normal", _dm_style(fill, edge, 7))
+	btn.add_theme_stylebox_override("hover", _dm_style(fill.lightened(0.10), edge.lightened(0.18), 7))
+	btn.add_theme_stylebox_override("pressed", _dm_style(fill.darkened(0.10), edge, 7))
+	btn.add_theme_stylebox_override("focus", _dm_style(Color(0, 0, 0, 0), Color("ffffff"), 7))
+	for state in ["font_color", "font_hover_color", "font_pressed_color", "font_focus_color"]:
+		btn.add_theme_color_override(state, ink)
+	return btn
+
+var _dm8_selected: int = -1
+
+func _dm8_art(parent: Control, tex: Texture2D, bounds: Rect2) -> TextureRect:
+	var art := TextureRect.new()
+	art.texture = tex
+	art.expand_mode = TextureRect.EXPAND_IGNORE_SIZE
+	art.stretch_mode = TextureRect.STRETCH_KEEP_ASPECT_COVERED
+	art.position = bounds.position
+	art.size = bounds.size
+	art.mouse_filter = Control.MOUSE_FILTER_IGNORE
+	parent.add_child(art)
+	return art
+
+func _dm8_fade(parent: Control, bounds: Rect2, colors: PackedColorArray, vertical: bool = false) -> void:
+	var g := Gradient.new()
+	g.colors = colors
+	g.offsets = PackedFloat32Array([0.0, 1.0])
+	var t := GradientTexture2D.new()
+	t.gradient = g
+	t.width = 512
+	t.height = 256
+	t.fill_to = Vector2(0, 1) if vertical else Vector2(1, 0)
+	_dm8_art(parent, t, bounds).stretch_mode = TextureRect.STRETCH_SCALE
+
+func _dm8_text(parent: Control, value: String, bounds: Rect2, px: int, ink: Color) -> Label:
+	var l := Label.new()
+	l.text = value
+	l.position = bounds.position
+	l.clip_text = true
+	l.text_overrun_behavior = TextServer.OVERRUN_TRIM_ELLIPSIS
+	l.add_theme_font_size_override("font_size", px)
+	l.add_theme_color_override("font_color", ink)
+	l.size = bounds.size
+	l.mouse_filter = Control.MOUSE_FILTER_IGNORE
+	parent.add_child(l)
+	return l
+
+func _dm8_select(idx: int) -> void:
+	_dm8_selected = idx
+	show_deck_manager()
+
 func show_deck_manager() -> void:
 	editing_deck_slot_idx = -1
 	clear_screen()
+	var gold := Color("e4bd79")
+	var cream := Color("f6efe4")
+	var muted := Color("aeb9c7")
+	var dark := Color("090e17")
+	var n := deck_slots.size()
+	if n == 0:
+		_dm8_selected = -1
+	elif _dm8_selected < 0 or _dm8_selected >= n:
+		_dm8_selected = last_battle_deck_idx if last_battle_deck_idx >= 0 and last_battle_deck_idx < n else 0
 
 	var backdrop := ColorRect.new()
-	backdrop.color = Color("#080f1e")
-	backdrop.position = Vector2.ZERO
-	backdrop.size = Vector2(1280, 720)
+	backdrop.color = dark
+	backdrop.set_anchors_and_offsets_preset(Control.PRESET_FULL_RECT)
 	backdrop.mouse_filter = Control.MOUSE_FILTER_IGNORE
 	root_layer.add_child(backdrop)
+	var bg := _dm8_art(root_layer, load("res://assets/studio_intro/dawn_landscape.jpg"), Rect2(0, 0, 1280, 720))
+	bg.modulate = Color(0.40, 0.40, 0.40)
+	bg.set_anchors_and_offsets_preset(Control.PRESET_FULL_RECT)
+	_dm8_fade(root_layer, Rect2(0, 0, 1280, 720), PackedColorArray([Color(0.025,0.035,0.055,0.55), Color(0.025,0.035,0.055,0.98)]), true)
 
-	header("MY DECKS", "Manage your collection and prepare for battle")
+	_dm8_text(root_layer, "J O U R N E Y ’ S   D A W N   /   C O L L E C T I O N", Rect2(42, 22, 950, 24), 13, gold)
+	_dm8_text(root_layer, "My Decks", Rect2(40, 49, 260, 60), 44, cream)
+	_dm8_text(root_layer, "%d / %d DECKS" % [n, MAX_DECK_SLOTS], Rect2(320, 78, 190, 24), 14, muted)
+	_dm_button(root_layer, "HOME", Vector2(1120, 36), Vector2(118, 44), show_home)
 
-	label("%d / %d DECK SLOTS USED" % [deck_slots.size(), MAX_DECK_SLOTS], Vector2(36, 112), Vector2(500, 30), 16).add_theme_color_override("font_color", GOLD_COLOR)
+	var divider := ColorRect.new()
+	divider.color = Color("6d5635")
+	divider.position = Vector2(40, 118)
+	divider.size = Vector2(1200, 1)
+	divider.mouse_filter = Control.MOUSE_FILTER_IGNORE
+	root_layer.add_child(divider)
 
-	button("BACK", Vector2(28, 662), Vector2(160, 42), show_home)
+	# Left: one large, artwork-led showcase. All actions are contextual.
+	var hero := Panel.new()
+	hero.position = Vector2(40, 141)
+	hero.size = Vector2(748, 522)
+	hero.clip_contents = true
+	hero.add_theme_stylebox_override("panel", _dm_style(dark, Color("76603e"), 8))
+	root_layer.add_child(hero)
+	if _dm8_selected >= 0:
+		var idx := _dm8_selected
+		var slot: Dictionary = deck_slots[idx]
+		var cls := str(slot.get("class", "Hope"))
+		var name_value := str(slot.get("name", "Deck"))
+		var count := Array(slot.get("cards", [])).size()
+		var ready := _slot_is_valid(slot)
+		var accent := class_color(cls)
+		var hero_art := _dm8_art(hero, load("res://assets/leaders/%s.png" % cls.to_lower()), Rect2(2, 2, 744, 518))
+		hero_art.modulate = Color(0.85, 0.85, 0.85)
+		_dm8_fade(hero, Rect2(0, 0, 748, 522), PackedColorArray([Color(0.025,0.035,0.055,0.98), Color(0.025,0.035,0.055,0.03)]))
+		_dm8_fade(hero, Rect2(0, 235, 748, 287), PackedColorArray([Color(0.025,0.035,0.055,0.0), Color(0.025,0.035,0.055,1.0)]), true)
+		_dm8_text(hero, "SELECTED DECK  /  %02d" % (idx + 1), Rect2(28, 24, 400, 24), 13, gold)
+		_dm8_text(hero, cls.to_upper(), Rect2(28, 67, 340, 30), 21, accent.lightened(0.40))
+		var title_label := _dm8_text(hero, name_value, Rect2(26, 105, 670, 58), 38, cream)
+		title_label.tooltip_text = name_value
+		_dm8_text(hero, "%02d / 40 CARDS" % count, Rect2(28, 181, 350, 40), 28, cream)
+		_dm8_text(hero, "BATTLE READY" if ready else "INCOMPLETE DECK", Rect2(30, 226, 350, 26), 15, Color("a0e1b6") if ready else Color("f3bf99"))
+		var flags := ""
+		if last_battle_deck_idx == idx: flags += "ACTIVE BATTLE DECK  "
+		if last_trial_deck_idx == idx: flags += "ACTIVE TRIAL DECK"
+		_dm8_text(hero, flags, Rect2(30, 266, 620, 24), 13, gold)
+		var track := ColorRect.new()
+		track.position = Vector2(30, 309)
+		track.size = Vector2(280, 5)
+		track.color = Color("37404a")
+		track.mouse_filter = Control.MOUSE_FILTER_IGNORE
+		hero.add_child(track)
+		var progress := ColorRect.new()
+		progress.size = Vector2(280 * clampf(float(count) / 40.0, 0.0, 1.0), 5)
+		progress.color = gold
+		progress.mouse_filter = Control.MOUSE_FILTER_IGNORE
+		track.add_child(progress)
+		_dm_button(hero, "EDIT DECK", Vector2(28, 355), Vector2(692, 54), func(): _open_slot_in_deck_builder(idx), true)
+		_dm_button(hero, "BATTLE DECK" if last_battle_deck_idx == idx else "SET FOR BATTLES", Vector2(28, 424), Vector2(207, 42), func():
+			last_battle_deck_idx = idx
+			save_profile()
+			show_deck_manager())
+		_dm_button(hero, "TRIAL DECK" if last_trial_deck_idx == idx else "SET FOR TRIALS", Vector2(245, 424), Vector2(207, 42), func():
+			last_trial_deck_idx = idx
+			save_profile()
+			show_deck_manager())
+		var copy := _dm_button(hero, "COPY", Vector2(462, 424), Vector2(120, 42), func(): _duplicate_deck_slot(idx))
+		copy.disabled = n >= MAX_DECK_SLOTS
+		_dm_button(hero, "DELETE", Vector2(592, 424), Vector2(128, 42), func(): _confirm_delete_slot(idx))
+		_dm8_text(hero, "40 cards  /  Class + Neutral  /  Copy limits apply", Rect2(30, 482, 680, 22), 13, muted)
+	else:
+		_dm8_art(hero, load("res://assets/studio_intro/dawn_landscape.jpg"), Rect2(2, 2, 744, 518))
+		_dm8_fade(hero, Rect2(0, 0, 748, 522), PackedColorArray([Color(0.025,0.035,0.055,0.25), Color(0.025,0.035,0.055,0.98)]), true)
+		_dm8_text(hero, "YOUR JOURNEY BEGINS", Rect2(30, 310, 690, 27), 16, gold)
+		_dm8_text(hero, "Build your first deck", Rect2(28, 344, 690, 53), 36, cream)
+		_dm_button(hero, "CREATE DECK", Vector2(30, 424), Vector2(688, 54), _create_new_deck_slot, true)
 
-	for i in range(MAX_DECK_SLOTS):
-		var col: int = i % 4
-		var row: int = int(i / 4.0)
-		var px: float = 28.0 + col * 311.0
-		var py: float = 155.0 + row * 246.0
-
-		var sp := Panel.new()
-		sp.position = Vector2(px, py)
-		sp.size = Vector2(295, 230)
-
-		var panel_style := StyleBoxFlat.new()
-		panel_style.bg_color = Color("#121f33")
-		panel_style.set_corner_radius_all(12)
-		panel_style.set_border_width_all(2)
-		panel_style.border_color = Color("#34445c")
-
-		if i < deck_slots.size():
-			panel_style.border_color = GOLD_COLOR
-
-		sp.add_theme_stylebox_override("panel", panel_style)
-		root_layer.add_child(sp)
-
-		if i < deck_slots.size():
-			var slot: Dictionary = deck_slots[i]
-			var slot_class := str(slot.get("class", "Hope"))
-			var captured_i := i
-
-			var accent := ColorRect.new()
-			accent.color = class_color(slot_class)
-			accent.position = Vector2(12, 12)
-			accent.size = Vector2(271, 4)
-			accent.mouse_filter = Control.MOUSE_FILTER_IGNORE
-			sp.add_child(accent)
-
-			label(str(slot.get("name", "Deck %d" % (i + 1))), Vector2(14, 22), Vector2(267, 30), 19, sp).add_theme_color_override("font_color", GOLD_COLOR)
-
-			label(slot_class.to_upper(), Vector2(14, 56), Vector2(267, 22), 13, sp).add_theme_color_override("font_color", class_color(slot_class).lightened(0.3))
-
-			var card_count: int = Array(slot.get("cards", [])).size()
-			var valid: bool = _slot_is_valid(slot)
-
-			label("%d/40 CARDS  •  %s" % [card_count, "VALID" if valid else "INVALID"], Vector2(14, 82), Vector2(267, 22), 13, sp).add_theme_color_override("font_color", Color("#78d6a0") if valid else Color("#ff9988"))
-
-			var badges: String = ""
-			if last_battle_deck_idx == i:
-				badges += "BATTLE DECK  "
-			if last_trial_deck_idx == i:
-				badges += "TRIAL DECK"
-
-			label(badges, Vector2(14, 106), Vector2(267, 20), 11, sp).add_theme_color_override("font_color", GOLD_COLOR)
-
-			button("EDIT", Vector2(12, 137), Vector2(86, 36), func(): _open_slot_in_deck_builder(captured_i), sp)
-			button("DUP", Vector2(104, 137), Vector2(86, 36), func(): _duplicate_deck_slot(captured_i), sp)
-			button("DEL", Vector2(196, 137), Vector2(86, 36), func(): _confirm_delete_slot(captured_i), sp)
-
-			button("BATTLES", Vector2(12, 184), Vector2(132, 34),
-				func():
-					last_battle_deck_idx = captured_i
-					save_profile()
-					show_deck_manager(),
-				sp)
-
-			button("TRIALS", Vector2(151, 184), Vector2(132, 34),
-				func():
-					last_trial_deck_idx = captured_i
-					save_profile()
-					show_deck_manager(),
-				sp)
-		else:
-			centered_label("SLOT %02d" % (i + 1), Vector2(15, 16), Vector2(265, 24), 13, sp).add_theme_color_override("font_color", Color("#8192aa"))
-
-			centered_label("+", Vector2(95, 44), Vector2(105, 76), 58, sp).add_theme_color_override("font_color", GOLD_COLOR)
-
-			centered_label("EMPTY DECK SLOT", Vector2(15, 120), Vector2(265, 26), 14, sp).add_theme_color_override("font_color", Color("#a5b4c8"))
-
-			button("CREATE NEW DECK", Vector2(27, 164), Vector2(241, 44), func(): _create_new_deck_slot(), sp)
+	# Right: actual decks only. One creation action, no fake locked slots.
+	_dm8_text(root_layer, "DECK LIBRARY", Rect2(812, 143, 420, 28), 18, gold)
+	var scroll := ScrollContainer.new()
+	scroll.position = Vector2(808, 180)
+	scroll.size = Vector2(432, 408)
+	scroll.horizontal_scroll_mode = ScrollContainer.SCROLL_MODE_DISABLED
+	scroll.follow_focus = true
+	root_layer.add_child(scroll)
+	var list := VBoxContainer.new()
+	list.size_flags_horizontal = Control.SIZE_EXPAND_FILL
+	list.add_theme_constant_override("separation", 9)
+	scroll.add_child(list)
+	for i in range(n):
+		var slot: Dictionary = deck_slots[i]
+		var cls := str(slot.get("class", "Hope"))
+		var chosen := i == _dm8_selected
+		var tile := Panel.new()
+		tile.custom_minimum_size = Vector2(0, 92)
+		tile.clip_contents = true
+		tile.add_theme_stylebox_override("panel", _dm_style(Color("101923"), gold if chosen else Color("303c49"), 7))
+		list.add_child(tile)
+		_dm8_art(tile, class_leader_texture(cls), Rect2(2, 2, 104, 88))
+		_dm8_fade(tile, Rect2(64, 2, 50, 88), PackedColorArray([Color(0.06,0.10,0.14,0.0), Color("101923")]))
+		_dm8_text(tile, str(slot.get("name", "Deck")), Rect2(119, 11, 285, 30), 20, cream)
+		_dm8_text(tile, "%s  /  %d OF 40" % [cls.to_upper(), Array(slot.get("cards", [])).size()], Rect2(119, 43, 282, 21), 13, class_color(cls).lightened(0.40))
+		_dm8_text(tile, "SELECTED" if chosen else ("READY" if _slot_is_valid(slot) else "INCOMPLETE"), Rect2(119, 67, 282, 18), 11, gold if chosen else muted)
+		var tap := Button.new()
+		tap.flat = true
+		tap.set_anchors_and_offsets_preset(Control.PRESET_FULL_RECT)
+		tap.mouse_default_cursor_shape = Control.CURSOR_POINTING_HAND
+		tap.tooltip_text = str(slot.get("name", "Deck"))
+		tap.add_theme_stylebox_override("hover", _dm_style(Color(0.9,0.75,0.4,0.07), gold, 7))
+		tap.add_theme_stylebox_override("focus", _dm_style(Color.TRANSPARENT, gold, 7))
+		tap.pressed.connect(_dm8_select.bind(i))
+		tile.add_child(tap)
+	if n == 0:
+		var empty := Label.new()
+		empty.text = "No saved decks yet."
+		empty.add_theme_font_size_override("font_size", 18)
+		empty.add_theme_color_override("font_color", muted)
+		list.add_child(empty)
+	if n > 0 and n < MAX_DECK_SLOTS:
+		_dm_button(root_layer, "+  CREATE NEW DECK", Vector2(808, 605), Vector2(432, 58), _create_new_deck_slot, true)
+	elif n >= MAX_DECK_SLOTS:
+		_dm8_text(root_layer, "All deck slots are in use", Rect2(812, 617, 420, 35), 17, muted)
 
 
 func show_trial_deck_picker(opponent_class: String, tier: int) -> void:
@@ -9243,7 +9671,7 @@ func show_test_tools() -> void:
 		return
 	clear_screen(); add_background(0.64)
 	header("TEST TOOLS", "%s role • Session-only access" % AccessManager.current_role.capitalize())
-	var p := Panel.new(); p.position=Vector2(130,135); p.size=Vector2(1020,515); p.add_theme_stylebox_override("panel",style(Color(0.62,0.42,0.95),18)); root_layer.add_child(p)
+	var p := Panel.new(); p.position=Vector2(130,115); p.size=Vector2(1020,585); p.add_theme_stylebox_override("panel",style(Color(0.62,0.42,0.95),18)); root_layer.add_child(p)
 	centered_label("TESTER SANDBOX",Vector2(40,24),Vector2(940,48),28,p).add_theme_color_override("font_color",Color(0.78,0.68,1.0))
 	centered_label("Sandbox actions never alter a player's permanent collection or economy unless an Owner deliberately uses an Owner-only command.",Vector2(120,78),Vector2(780,72),17,p)
 	if AccessManager.role_at_least(AccessManager.ROLE_OWNER):
@@ -9260,19 +9688,20 @@ func show_test_tools() -> void:
 	button("STANDARD TEST BATTLE",Vector2(110,385),Vector2(350,58),start_battle,p)
 	button("AUDIO / DEVICE TEST",Vector2(560,385),Vector2(350,58),show_mobile_info,p)
 	if AccessManager.role_at_least(AccessManager.ROLE_OWNER):
-		var owner_note := centered_label("OWNER CONTROLS",Vector2(40,340),Vector2(940,36),22,p)
+		var owner_note := centered_label("OWNER CONTROLS",Vector2(40,443),Vector2(940,28),18,p)
 		owner_note.add_theme_color_override("font_color",GOLD_COLOR)
-		button("ADD 500 TEST GOLD",Vector2(110,390),Vector2(350,52),func():
+		button("ADD 500 TEST GOLD",Vector2(110,475),Vector2(350,44),func():
 			gold_balance += 500
 			save_profile()
 			show_test_tools()
 		,p)
-		button("ADD 5 TEST PACKS",Vector2(560,390),Vector2(350,52),func():
+		button("ADD 5 TEST PACKS",Vector2(560,475),Vector2(350,44),func():
 			pack_inventory += 5
 			save_profile()
 			show_test_tools()
 		,p)
-	button("SIGN OUT",Vector2(430,460),Vector2(160,38),func():
+	button("CARD LAB",Vector2(110,535),Vector2(280,38),_card_lab_menu,p)
+	button("SIGN OUT",Vector2(430,535),Vector2(160,38),func():
 		AccessManager.sign_out()
 		show_home()
 	,p)
@@ -10433,6 +10862,68 @@ func show_whats_new() -> void:
 	centered_label("WHAT'S NEW", Vector2(20, 18), Vector2(820, 42), 28, panel).add_theme_color_override("font_color", GOLD_COLOR)
 
 	var updates_text := """
+BETA UPDATE — JOURNEY'S DAWN
+
+PLAYER PROGRESSION & REWARDS
+• Account XP, levels and milestone rewards for eligible battles.
+• Class mastery for Hope, Courage, Serenity and Purpose.
+• Daily and weekly missions with claimable gold and packs.
+• First-win bonuses and lifetime victory milestones.
+• Dedicated Progression navigation, improved reward panels and progress indicators.
+• Existing login rewards remain available. Developer testing does not earn rewards.
+
+WEEKLY RECOVERY CHALLENGE
+• Account-wide challenge points replace the previous repeatable three-win reward.
+• Earn points through eligible matches, first weekly class wins, mission claims and first story chapter completions.
+• Milestones: 250 points — 100 gold; 500 — 2 packs; 750 — 200 gold; 1,000 — 5 packs.
+• Rotating themes, Monday UTC reset and persistent reward claims.
+
+SPONSOR'S LEGACY
+• The Road Beyond introduces a late-game class-specific Sponsor deck and ongoing leader recovery.
+• New original card artwork and class-specific finishers: Beyond the Darkness, Victory Through Service, Beyond All Turmoil and A Life of Significance.
+• Updated prebuilt decks, Sponsor effects, counters and visual effects.
+
+SHOP & COLLECTION
+• Player-controlled booster opening and card reveals, with Reveal All available.
+• Rarity-specific cinematic reveals and restored original sound cues.
+• Restored ornate Legendary and Signature Platinum frames; sizing and clipping corrections.
+• Deck Builder, My Decks and shop presentation refinements.
+
+GAMEPLAY & PRESENTATION
+QUIET BOUNDARY (JD-098) — NERFED
+Serenity | Silver | 2 PP | Amulet
+
+PREVIOUS ABILITY
+At the end of your turn, Exhaust the strongest enemy follower.
+No countdown or shared activation limit. Each copy could trigger independently every turn, enabling repeated lockdown.
+
+NEW ABILITY
+Countdown (2): At the end of your turn, Exhaust the strongest eligible enemy follower. Only one Quiet Boundary activates per turn across all copies. Destroy this amulet when Countdown reaches 0.
+
+BEFORE → AFTER
+• Duration: No countdown → 2 of your turns.
+• Activation limit: Each copy could trigger → one activation per turn across all copies.
+• Target: Strongest enemy follower → strongest eligible enemy follower.
+• Cost and rarity: unchanged (2 PP, Silver).
+
+DEVELOPER RATIONALE
+Quiet Boundary provided excessive repeatable control for a 2 PP amulet. Limiting its lifetime and shared activation preserves Serenity's defensive identity while giving opponents more opportunities to respond.
+
+• Story presentation and premium visual improvements.
+• Developer Card Lab improvements for testing card effects and class counters (authorized testers only).
+
+BETA TESTING
+• Please report card effect discrepancies, crashes, online synchronization issues, reward claim problems and display issues.
+• New progression currency rewards currently apply to eligible AI matches; server-validated multiplayer rewards and ranked seasons are planned, not included.
+
+PREVIOUS UPDATE HISTORY
+
+QUIET BOUNDARY — BALANCE
+• Countdown 2; one exhaustion activation per turn across copies.
+
+BOOSTER VAULT — AUDIO
+• Slower card reveals with synchronized original sound effects.
+
 VICTORY — CINEMATIC REVEAL
 • Animated leader entrance, golden halo and staged results reveal.
 • Existing victory audio and rewards retained.
@@ -10484,3 +10975,234 @@ More updates coming soon.
 	panel.add_child(updates)
 
 	button("BACK", Vector2(330, 465), Vector2(200, 48), show_home, panel)
+
+
+func _card_lab_menu() -> void:
+	if not AccessManager.role_at_least(AccessManager.ROLE_TESTER):
+		show_access_login()
+		return
+	clear_screen(); add_background(0.64)
+	header("DEVELOPER CARD LAB", "Private sandbox • Test real card effects")
+	var p := Panel.new()
+	p.position = Vector2(130,135); p.size = Vector2(1020,515)
+	p.add_theme_stylebox_override("panel",style(Color(0.62,0.42,0.95),18))
+	root_layer.add_child(p)
+	centered_label("SELECT CARD AND LEADER",Vector2(40,20),Vector2(940,40),25,p)
+	var entries: Array = cards.duplicate(true)
+	var f := FileAccess.open("res://data/sponsors_legacy.json",FileAccess.READ)
+	if f != null:
+		var parsed: Variant = JSON.parse_string(f.get_as_text())
+		if parsed is Array:
+			for entry in parsed:
+				entries.append(entry)
+	var search := LineEdit.new()
+	search.position = Vector2(100,80); search.size = Vector2(820,44)
+	search.placeholder_text = "Search card name or ID"
+	search.text = "The Road Beyond"
+	p.add_child(search)
+	var picker := OptionButton.new()
+	picker.position = Vector2(100,135); picker.size = Vector2(820,48)
+	p.add_child(picker)
+	var fill := func(query: String):
+		picker.clear()
+		var seen := {}
+		for entry in entries:
+			var cid := str(entry.get("id",""))
+			var cname := str(entry.get("name",""))
+			if cid.is_empty() or seen.has(cid): continue
+			if not query.is_empty() and not (cname + " " + cid).to_lower().contains(query.to_lower()): continue
+			seen[cid] = true
+			picker.add_item(cname + " • " + cid)
+			picker.set_item_metadata(picker.item_count - 1,cid)
+		if picker.item_count > 0: picker.select(0)
+	search.text_changed.connect(fill)
+	fill.call(search.text)
+	var cls := OptionButton.new()
+	cls.position = Vector2(100,205); cls.size = Vector2(390,48)
+	for c in ["Hope","Courage","Serenity","Purpose"]: cls.add_item(c)
+	p.add_child(cls)
+	var count := OptionButton.new()
+	count.position = Vector2(530,205); count.size = Vector2(390,48)
+	for n in [6,5,20,36]:
+		count.add_item("Start with %d cards in deck" % n)
+		count.set_item_metadata(count.item_count - 1,n)
+	p.add_child(count)
+	centered_label("Start with 10 PP, the chosen card in hand, and 5 missing defense.\nUse CARD LAB during battle to draw one card or add another test copy.",Vector2(75,275),Vector2(870,78),17,p)
+	button("START CARD TEST",Vector2(280,370),Vector2(460,58),func():
+		if picker.selected < 0: return
+		if not AccessManager.role_at_least(AccessManager.ROLE_TESTER): return
+		var cfg := ConfigFile.new()
+		cfg.set_value("battle","mode","card_test")
+		cfg.set_value("battle","test_card_id",str(picker.get_selected_metadata()))
+		cfg.set_value("battle","your_class",cls.get_item_text(cls.selected))
+		cfg.set_value("battle","opponent_class","Courage")
+		cfg.set_value("battle","lab_deck_size",int(count.get_selected_metadata()))
+		if cfg.save(NetworkManager.scoped_state_path("battle_setup")) == OK:
+			get_tree().change_scene_to_file("res://battle.tscn")
+	,p)
+	button("BACK",Vector2(430,450),Vector2(160,40),show_test_tools,p)
+
+
+func _jd_progress_bar(parent: Control, pos: Vector2, dimensions: Vector2, amount: int, target: int, accent: Color) -> void:
+	var track := ColorRect.new()
+	track.color = Color("283344")
+	track.position = pos
+	track.size = dimensions
+	track.mouse_filter = Control.MOUSE_FILTER_IGNORE
+	parent.add_child(track)
+	var ratio := clampf(float(amount) / float(maxi(1, target)), 0.0, 1.0)
+	if ratio > 0.0:
+		var fill := ColorRect.new()
+		fill.color = accent
+		fill.size = Vector2(0, dimensions.y)
+		fill.mouse_filter = Control.MOUSE_FILTER_IGNORE
+		track.add_child(fill)
+		create_tween().tween_property(fill, "size:x", dimensions.x * ratio, 0.35)
+
+func show_jd_progression() -> void:
+	var cfg := ConfigFile.new()
+	cfg.set_value("progression", "state", jd_progress)
+	jd_progress = JDProgression.period(cfg)
+	clear_screen()
+	root_layer.modulate = Color.WHITE
+	root_layer.self_modulate = Color.WHITE
+	root_layer.z_index = 100
+	var backdrop := ColorRect.new()
+	backdrop.color = Color("0b1019")
+	backdrop.mouse_filter = Control.MOUSE_FILTER_STOP
+	root_layer.add_child(backdrop)
+	backdrop.set_anchors_and_offsets_preset(Control.PRESET_FULL_RECT)
+	display_layout.cover(backdrop)
+	header("YOUR JOURNEY", "PROGRESSION  /  Earn rewards. Build your legacy.")
+	var gold := GOLD_COLOR
+	var blue := Color("d2dce8")
+	var xp := int(jd_progress.get("xp", 0))
+	var hero := _jd_market_panel(root_layer, Vector2(24, 104), Vector2(1232, 112), gold, 1.0)
+	_jd_market_text(hero, "ACCOUNT LEVEL", Vector2(20, 10), Vector2(163, 25), 14, blue)
+	_jd_market_text(hero, "%02d" % (1 + int(xp / 500)), Vector2(20, 35), Vector2(140, 65), 42, gold)
+	_jd_market_text(hero, "%d / 500 XP" % (xp % 500), Vector2(190, 15), Vector2(480, 30), 21, Color.WHITE)
+	_jd_progress_bar(hero, Vector2(190, 54), Vector2(530, 15), xp % 500, 500, gold)
+	_jd_market_text(hero, "Next level: %s" % ("2 packs" if (2 + int(xp / 500)) % 5 == 0 else "20 gold"), Vector2(190, 76), Vector2(530, 25), 15, gold)
+	_jd_market_text(hero, "GOLD   %d" % gold_balance, Vector2(770, 20), Vector2(430, 32), 24, gold)
+	_jd_market_text(hero, "PACKS   %d" % pack_inventory, Vector2(770, 61), Vector2(430, 32), 22, blue)
+	var missions := JDProgression.missions(jd_progress)
+	for col in range(2):
+		var x := 24 + col * 405
+		_jd_market_text(root_layer, "DAILY MISSIONS" if col == 0 else "WEEKLY MISSIONS", Vector2(x+8, 230), Vector2(390, 32), 22, gold)
+		for row in range(3):
+			var i := col * 3 + row
+			var q: Array = missions[i]
+			var group := "daily_claims" if i < 3 else "weekly_claims"
+			var claimed: bool = Array(jd_progress.get(group, [])).has(i)
+			var count := int(jd_progress.get(q[0], 0))
+			var target := int(q[2])
+			var ready := count >= target and not claimed
+			var p := _jd_market_panel(root_layer, Vector2(x, 270+row*116), Vector2(389, 106), gold if ready else Color("46505e"), 1.0)
+			_jd_market_text(p, str(q[1]), Vector2(14, 8), Vector2(360, 26), 19, Color.WHITE)
+			var reward := "%d GOLD" % int(q[3]) if int(q[3]) > 0 else "%d PACK(S)" % int(q[4])
+			_jd_market_text(p, reward, Vector2(14, 37), Vector2(152, 23), 15, gold)
+			_jd_market_text(p, "%d / %d" % [mini(count,target),target], Vector2(180, 37), Vector2(65, 23), 14, blue)
+			_jd_progress_bar(p, Vector2(14, 75), Vector2(228, 12), count, target, gold)
+			var claim := _jd_market_button(p, "CLAIMED" if claimed else ("CLAIM" if ready else "LOCKED"), Vector2(254, 47), Vector2(120, 43), _jd_claim_mission.bind(i), gold, 15)
+			claim.add_theme_font_size_override("font_size", ui_font_size(15))
+			claim.disabled = not ready
+	_jd_market_text(root_layer, "CLASS MASTERY", Vector2(842, 230), Vector2(400, 32), 22, gold)
+	var mastery: Dictionary = jd_progress.get("mastery", {})
+	for i in range(JDProgression.CLASSES.size()):
+		var faction: String = JDProgression.CLASSES[i]
+		var mx := int(mastery.get(faction, 0))
+		var p := _jd_market_panel(root_layer, Vector2(834, 270+i*69), Vector2(422, 62), class_color(faction), 1.0)
+		var portrait := TextureRect.new()
+		portrait.texture = class_leader_texture(faction)
+		portrait.position = Vector2(5, 5)
+		portrait.size = Vector2(52, 52)
+		portrait.expand_mode = TextureRect.EXPAND_IGNORE_SIZE
+		portrait.stretch_mode = TextureRect.STRETCH_KEEP_ASPECT_CENTERED
+		portrait.mouse_filter = Control.MOUSE_FILTER_IGNORE
+		p.add_child(portrait)
+		portrait.set_anchors_and_offsets_preset(Control.PRESET_TOP_LEFT)
+		portrait.position = Vector2(8, 6)
+		portrait.size = Vector2(50, 50)
+		portrait.clip_contents = true
+		_jd_market_text(p, "%s   /   LV %d" % [faction, 1+int(mx/500)], Vector2(68, 5), Vector2(220, 26), 17, Color.WHITE)
+		_jd_market_text(p, "%d/500 XP" % (mx%500), Vector2(300, 7), Vector2(115, 24), 14, blue)
+		_jd_progress_bar(p, Vector2(68, 38), Vector2(336, 10), mx%500, 500, class_color(faction))
+	var footer := _jd_market_panel(root_layer, Vector2(24, 630), Vector2(1232, 70), Color("46505e"), 1.0)
+	_jd_market_button(footer, "WEEKLY CHALLENGE", Vector2(950, 12), Vector2(265, 46), show_jd_weekly, GOLD_COLOR, 16)
+	_jd_market_text(footer, "LIFETIME WINS  %d   /   DAILY MATCHES  %d of 15" % [int(jd_progress.get("wins",0)), int(jd_progress.get("daily_matches",0))], Vector2(16, 8), Vector2(920, 25), 17, Color.WHITE)
+	_jd_market_text(footer, "First daily win +50 gold  •  First class win +100 gold  •  100 wins: 5 packs", Vector2(16, 35), Vector2(920, 25), 15, blue)
+
+
+
+func _jd_claim_mission(i: int) -> void:
+	var cfg := ConfigFile.new()
+	cfg.set_value("progression", "state", jd_progress)
+	jd_progress = JDProgression.period(cfg)
+	var q: Array = JDProgression.missions(jd_progress)[i]
+	var group := "daily_claims" if i < 3 else "weekly_claims"
+	var claimed: Array = jd_progress.get(group, [])
+	if claimed.has(i) or int(jd_progress.get(q[0], 0)) < int(q[2]):
+		show_jd_progression()
+		return
+	claimed.append(i)
+	jd_progress[group] = claimed
+	JDProgression.add_challenge(jd_progress, 50 if i < 3 else 100)
+	gold_balance += int(q[3])
+	pack_inventory += int(q[4])
+	save_profile()
+	show_jd_progression()
+
+func _jd_refresh_weekly() -> void:
+	var cfg := ConfigFile.new()
+	cfg.set_value("progression", "state", jd_progress)
+	jd_progress = JDProgression.period(cfg)
+
+func show_jd_weekly() -> void:
+	_jd_refresh_weekly()
+	clear_screen()
+	root_layer.modulate = Color.WHITE
+	root_layer.self_modulate = Color.WHITE
+	root_layer.z_index = 100
+	var bg := ColorRect.new()
+	bg.color = Color("0b1019")
+	root_layer.add_child(bg)
+	bg.set_anchors_and_offsets_preset(Control.PRESET_FULL_RECT)
+	display_layout.cover(bg)
+	header("WEEKLY RECOVERY CHALLENGE", "Earn points. Claim milestones. Begin again every Monday.")
+	var points := int(jd_progress.get("challenge_points", 0))
+	var theme_name: String = ["Hope", "Courage", "Serenity", "Purpose", "The Road to Freedom"][int(jd_progress.get("week", 0)) % 5]
+	var hero := _jd_market_panel(root_layer, Vector2(24, 105), Vector2(1232, 145), GOLD_COLOR, 1.0)
+	_jd_market_text(hero, theme_name.to_upper(), Vector2(24, 12), Vector2(800, 40), 30, GOLD_COLOR)
+	_jd_market_text(hero, "%d / 1000 POINTS" % points, Vector2(24, 57), Vector2(800, 30), 22, Color.WHITE)
+	_jd_progress_bar(hero, Vector2(24, 105), Vector2(1184, 16), points, 1000, GOLD_COLOR)
+	var claims: Array = jd_progress.get("challenge_claims", [])
+	for i in range(4):
+		var q: Array = JDProgression.MILESTONES[i]
+		var claimed := claims.has(i)
+		var ready := points >= int(q[0]) and not claimed
+		var panel := _jd_market_panel(root_layer, Vector2(24+i*312, 270), Vector2(296, 235), GOLD_COLOR if ready else Color("46505e"), 1.0)
+		_jd_market_text(panel, "%d POINTS" % int(q[0]), Vector2(12, 18), Vector2(272, 35), 23, Color.WHITE, true)
+		_jd_market_text(panel, "%d GOLD" % int(q[1]) if int(q[1]) > 0 else "%d PACKS" % int(q[2]), Vector2(12, 65), Vector2(272, 55), 32, GOLD_COLOR, true)
+		_jd_progress_bar(panel, Vector2(20, 132), Vector2(256, 12), points, int(q[0]), GOLD_COLOR)
+		var claim := _jd_market_button(panel, "CLAIMED" if claimed else ("CLAIM" if ready else "LOCKED"), Vector2(20, 169), Vector2(256, 46), _jd_claim_weekly.bind(i), GOLD_COLOR, 18)
+		claim.disabled = not ready
+	_jd_market_text(root_layer, "Win +50   /   Defeat +20   /   First win per class +75", Vector2(32, 525), Vector2(1200, 30), 20, Color.WHITE)
+	_jd_market_text(root_layer, "Claim daily mission +50   /   Claim weekly mission +100   /   First chapter clear +100", Vector2(32, 563), Vector2(1200, 30), 18, Color.WHITE)
+	_jd_market_text(root_layer, "Eligible AI matches only. Resets Monday at 00:00 UTC.", Vector2(32, 600), Vector2(1200, 30), 16, Color("d2dce8"))
+	button("PROGRESSION", Vector2(32, 650), Vector2(230, 45), show_jd_progression)
+
+func _jd_claim_weekly(i: int) -> void:
+	_jd_refresh_weekly()
+	if i < 0 or i >= JDProgression.MILESTONES.size():
+		return
+	var q: Array = JDProgression.MILESTONES[i]
+	var claims: Array = jd_progress.get("challenge_claims", [])
+	if claims.has(i) or int(jd_progress.get("challenge_points", 0)) < int(q[0]):
+		show_jd_weekly()
+		return
+	claims.append(i)
+	jd_progress["challenge_claims"] = claims
+	gold_balance += int(q[1])
+	pack_inventory += int(q[2])
+	save_profile()
+	show_jd_weekly()

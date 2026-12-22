@@ -148,6 +148,24 @@ func _setup_nodes(sz: Vector2) -> void:
 	_layer_hair = null; _layer_aura = null
 	_head_open_tex = null; _head_blink_tex = null
 
+	# Battle-sized portraits get a class-tinted radial backdrop behind the art.
+	# Larger menu portraits retain their original presentation.
+	if sz.x <= 180.0 and sz.y <= 180.0:
+		var backdrop := TextureRect.new()
+		var gradient := Gradient.new()
+		gradient.colors = PackedColorArray([_class_color().darkened(0.62), Color("101218"), Color("080a0e")])
+		gradient.offsets = PackedFloat32Array([0.0, 0.65, 1.0])
+		var texture := GradientTexture2D.new()
+		texture.gradient = gradient
+		texture.fill = GradientTexture2D.FILL_RADIAL
+		texture.fill_from = Vector2(0.5, 0.34)
+		texture.fill_to = Vector2(1.0, 1.0)
+		backdrop.expand_mode = TextureRect.EXPAND_IGNORE_SIZE
+		backdrop.texture = texture
+		backdrop.size = sz
+		backdrop.mouse_filter = Control.MOUSE_FILTER_IGNORE
+		add_child(backdrop)
+
 	# Aura glow — behind everything
 	var aura_bg := ColorRect.new()
 	aura_bg.color = Color(_class_color(), 0.0)

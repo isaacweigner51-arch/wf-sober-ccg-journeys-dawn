@@ -2,9 +2,9 @@ extends Control
 
 const NEXT_SCENE := "res://main.tscn"
 const GOLD := Color("e9c478")
-const LOGO := preload("res://assets/studio_intro/studio_logo.png")
-const LANDSCAPE := preload("res://assets/studio_intro/dawn_landscape.jpg")
-const SLEEVE := preload("res://assets/studio_intro/journeys_dawn.jpg")
+const LOGO_PATH := "res://assets/studio_intro/studio_logo.png"
+const LANDSCAPE_PATH := "res://assets/studio_intro/dawn_landscape.jpg"
+const SLEEVE_PATH := "res://assets/studio_intro/journeys_dawn.jpg"
 var elapsed: float = 4.15
 var leaving: bool = false
 var rng := RandomNumberGenerator.new()
@@ -27,17 +27,23 @@ var impact_audio: AudioStreamPlayer
 
 func _ready() -> void:
 	mouse_filter = Control.MOUSE_FILTER_IGNORE
+	for path in [LOGO_PATH, LANDSCAPE_PATH, SLEEVE_PATH]:
+		if not ResourceLoader.exists(path, "Texture2D"):
+			push_warning("Startup artwork unavailable; skipping cinematic.")
+			set_process(false)
+			finish.call_deferred()
+			return
 	rng.seed = 4827
 	for i in range(110):
 		motes.append(Vector2(rng.randf(), rng.randf()))
-	landscape = make_image(LANDSCAPE, true)
+	landscape = make_image(load(LANDSCAPE_PATH) as Texture2D, true)
 	shade = ColorRect.new()
 	shade.color = Color(0.015, 0.025, 0.05, 0.48)
 	shade.mouse_filter = Control.MOUSE_FILTER_IGNORE
 	add_child(shade)
 	shade.set_anchors_and_offsets_preset(Control.PRESET_FULL_RECT)
-	logo = make_image(LOGO, false)
-	sleeve = make_image(SLEEVE, false)
+	logo = make_image(load(LOGO_PATH) as Texture2D, false)
+	sleeve = make_image(load(SLEEVE_PATH) as Texture2D, false)
 	sleeve.hide()
 	setup_cinematic_shaders()
 	phrase = make_label("Your past does not define your future.", 36)
@@ -279,5 +285,6 @@ func finish() -> void:
 	if err != OK:
 		leaving = false
 		elapsed = 10.0
-		skip_hint.text = "Unable to open original startup scene. Restore the installer backup."
+		if is_instance_valid(skip_hint):
+			skip_hint.text = "Unable to open the startup scene. Restore the complete game files."
 		set_process(false)

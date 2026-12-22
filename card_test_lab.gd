@@ -8,6 +8,10 @@ extends Control
 
 
 func _ready() -> void:
+	if not AccessManager.role_at_least(AccessManager.ROLE_TESTER):
+		status_label.text = "Authorized tester account required."
+		load_card_button.disabled = true
+		return
 	status_label.text = "Ready"
 
 	_populate_card_selector()
@@ -37,7 +41,10 @@ func _populate_card_selector(search_text: String = "") -> void:
 		status_label.text = "Card list is invalid."
 		return
 
-	var cards: Array = parsed.duplicate()
+	var cards: Array = []
+	for entry in parsed:
+		if entry is Dictionary:
+			cards.append(entry)
 
 	cards.sort_custom(
 		func(a: Dictionary, b: Dictionary) -> bool:
@@ -106,6 +113,9 @@ func _update_selected_card_status() -> void:
 
 
 func _on_load_card_button_pressed() -> void:
+	if not AccessManager.role_at_least(AccessManager.ROLE_TESTER):
+		status_label.text = "Authorized tester account required."
+		return
 	if card_selector.item_count <= 0:
 		status_label.text = "No card selected."
 		return
@@ -133,7 +143,7 @@ func _on_load_card_button_pressed() -> void:
 	cfg.set_value("battle", "opponent_deck_mode", "prebuilt")
 	cfg.set_value("battle", "test_card_id", card_id)
 
-	var err := cfg.save("user://battle_setup.cfg")
+	var err := cfg.save(NetworkManager.scoped_state_path("battle_setup"))
 
 	if err != OK:
 		status_label.text = "Could not start card test."

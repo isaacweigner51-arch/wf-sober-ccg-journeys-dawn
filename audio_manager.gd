@@ -32,12 +32,15 @@ func play_home_music() -> void:
     _ensure_master_audio()
     await get_tree().process_frame
     var selected_path: String = HOME_TRACK
-    var stream: AudioStream = load(selected_path) as AudioStream
-    if stream == null:
-        selected_path = HOME_TRACK_FALLBACK
+    var stream: AudioStream = null
+    if ResourceLoader.exists(selected_path, "AudioStream"):
         stream = load(selected_path) as AudioStream
     if stream == null:
-        push_error("Home music could not be loaded from either audio resource.")
+        selected_path = HOME_TRACK_FALLBACK
+        if ResourceLoader.exists(selected_path, "AudioStream"):
+            stream = load(selected_path) as AudioStream
+    if stream == null:
+        push_warning("Home music unavailable; continuing without music.")
         return
     _play_loaded_stream(selected_path, stream, target_volume_db)
 

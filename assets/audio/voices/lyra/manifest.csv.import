@@ -1,0 +1,19 @@
+[remap]
+
+importer="csv_translation"
+type="Translation"
+uid="uid://d0g36ysdyiw5e"
+
+[deps]
+
+files=["res://assets/audio/voices/lyra/manifest.file.translation", "res://assets/audio/voices/lyra/manifest.source.translation", "res://assets/audio/voices/lyra/manifest.start.translation", "res://assets/audio/voices/lyra/manifest.end.translation", "res://assets/audio/voices/lyra/manifest.status.translation"]
+
+source_file="res://assets/audio/voices/lyra/manifest.csv"
+dest_files=["res://assets/audio/voices/lyra/manifest.file.translation", "res://assets/audio/voices/lyra/manifest.source.translation", "res://assets/audio/voices/lyra/manifest.start.translation", "res://assets/audio/voices/lyra/manifest.end.translation", "res://assets/audio/voices/lyra/manifest.status.translation"]
+
+[params]
+
+compress=1
+delimiter=0
+unescape_keys=false
+unescape_translations=true
